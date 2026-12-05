@@ -49,12 +49,17 @@ const ACTIVITY_THRESHOLD = 0.3;
 // the same local cluster for supply-transport purposes.
 const CLUSTER_RADIUS = 150 * dpr;
 
+// A tree spawns as a bare aglycon - what the glycan is actually attached
+// to - not a pre-built starting sugar. Its first real residue is just
+// another pipeline delivery now (see SUBSTRATE_COMPATIBILITY in
+// factory.js), not a free starting state: Asn initiates N-glycosylation,
+// Ser initiates mucin-type O-glycosylation, Thr initiates O-mannosylation,
+// Hyl initiates collagen-type O-glycosylation.
 const TREE_ROOTS = [
-'GlcNAc(b1-4)GlcNAc',
-'GalNAc',
-'Man',
-'Glc',
-'Fuc'
+'Asn',
+'Ser',
+'Thr',
+'Hyl'
 ];
 
 // Planted trees scatter through the (narrow) forest strip rather than

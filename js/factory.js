@@ -18,11 +18,19 @@ const FORK_ACCEPT_PROBABILITY = 0.2;
 // antenna with Gal then NeuAc - each stage's own output is a valid input
 // for the next, so a tree can actually walk the whole chain without being
 // forced to branch or stall partway.
+//
+// Each enzyme also, where biologically real, accepts the bare aglycon a
+// tree spawns as (see TREE_ROOTS in glycanforest.js) - initiation is a
+// real delivery through this same table, not a free starting residue:
+// GnT-I/II also initiate N-glycosylation directly on Asn, GalNAc-T also
+// initiates mucin-type O-glycosylation on Ser, Man-T also initiates
+// O-mannosylation on Thr, and GalT also initiates collagen-type
+// O-glycosylation on Hyl (hydroxylysine).
 const SUBSTRATE_COMPATIBILITY = {
-  Gal: ['GlcNAc','GalNAc','Fuc','Glc'],
-  GalNAc: ['GlcNAc'],
-  GlcNAc: ['Man'],
-  Man: ['GlcNAc','Man'],
+  Gal: ['GlcNAc','GalNAc','Fuc','Hyl'],
+  GalNAc: ['GlcNAc','Ser'],
+  GlcNAc: ['Man','Asn'],
+  Man: ['GlcNAc','Man','Thr'],
   Fuc: ['GlcNAc'],
   NeuAc: ['Gal'],
 };

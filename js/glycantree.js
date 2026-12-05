@@ -52,6 +52,13 @@ const renderSugar = (seq) => {
 
 // Properties x & y
 
+// Which linkage type (glycan.js's Monosaccharide.LINKAGES) a tree's own
+// aglycon root needs for its first residue - N for Asn (N-glycosylation),
+// O for Ser/Thr/Hyl (the various O-glycosylation types). Every other
+// residue in the tree uses an ordinary numeric ring-position link, same
+// as always.
+const AGLYCON_LINKAGES = { Asn: 'N', Ser: 'O', Thr: 'O', Hyl: 'O' };
+
 class GlycanTree {
   constructor(sequence) {
     this.canvas = document.createElement('canvas');
@@ -72,7 +79,8 @@ class GlycanTree {
     let mono = new mono_clazz(seq);
     mono.anomer = 'u';
     mono.parent_linkage = 1;
-    res.addChild(link,mono);
+    let aglycon_kind = AGLYCON_LINKAGES[res.identifier];
+    res.addChild(aglycon_kind ? mono_clazz.LINKAGES[aglycon_kind] : link,mono);
     this.renderer.refresh();
   }
 }
