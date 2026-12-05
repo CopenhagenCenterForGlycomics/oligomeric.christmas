@@ -1,5 +1,5 @@
 import DeliveryElf from './deliveryelf';
-import GlycanForest, { MAX_GROWING_PER_STAGE } from './glycanforest';
+import GlycanForest, { MAX_GROWING_PER_STAGE, ZOOM } from './glycanforest';
 import ElfPack from './elfpack';
 import { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon } from './elfpack';
 import Factory, { accepts, HARD_RESIDUE_CAP } from './factory';
@@ -63,21 +63,29 @@ const hex_to_rgba = (hex,alpha) => {
 const dpr = window.devicePixelRatio || 1;
 const CHARGE_ARC_RADIUS = 40 * dpr;
 
+// #forest is rendered ZOOM times larger than the viewport, then visually
+// scaled back down by a CSS transform (set once, below) so it still
+// exactly fills the viewport - offsetWidth/offsetHeight read the
+// transform-invariant layout size (the enlarged, pre-scale box), not the
+// shrunk-down visual box getBoundingClientRect() would return.
 const size_canvases = () => {
-  let size = document.querySelector('#forest').getBoundingClientRect();
-  // Get the device pixel ratio, falling back to 1.
+  let forest_el = document.querySelector('#forest');
   let dpr = window.devicePixelRatio || 1;
-  // Get the size of the canvas in CSS pixels.
-  size.width = size.width * dpr;
-  size.height = size.height * dpr;
+  let w = forest_el.offsetWidth * dpr;
+  let h = forest_el.offsetHeight * dpr;
 
   for (let canvas of document.querySelectorAll('#forest canvas')) {
-    canvas.width = size.width;
-    canvas.height = size.height;
+    canvas.width = w;
+    canvas.height = h;
   }
 
-  return {w: size.width, h: size.height};
+  return {w, h};
 };
+
+let forest_el = document.querySelector('#forest');
+forest_el.style.width = `${ZOOM*100}vw`;
+forest_el.style.height = `${ZOOM*100}vh`;
+forest_el.style.transform = `scale(${1/ZOOM})`;
 
 let canvas_size = size_canvases();
 

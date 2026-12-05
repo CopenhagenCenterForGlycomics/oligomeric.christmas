@@ -20,10 +20,15 @@
 		#elf_canvas {
 			z-index: 2;
 		}
+		/* width/height/transform are set in JS from the ZOOM constant (see
+		   js/glycanforest.js's ZOOM export and js/oligomerry.js's startup
+		   code) - the world renders larger than the viewport, then is
+		   visually scaled back down to fit it exactly. */
 		#forest {
-			position: relative;
-			width: 100vw;
-			height: 100vh;
+			position: absolute;
+			top: 0;
+			left: 0;
+			transform-origin: top left;
 		}
 
 		#background {
@@ -94,6 +99,12 @@
 		}
 		.acknowledgements {
 			font-family: Helvetica, sans-serif;
+			/* #forest/#hud are both position:absolute now (needed so
+			   #forest's enlarged, zoomed-out layout box doesn't inflate
+			   the page's scroll height) and so no longer push this below
+			   the fold via normal flow the way #forest's old 100vh height
+			   did - replace that lost spacing directly. */
+			margin-top: 100vh;
 		}
 		.acknowledgements p {
 			font-size: 9pt;
@@ -267,6 +278,7 @@
 <div id="forest">
 <canvas id="tree_canvas"></canvas>
 <canvas id="elf_canvas"></canvas>
+</div>
 <div id="hud">
 <div id="golgi-badge">
 	<svg viewBox="0 0 170 140" xmlns="http://www.w3.org/2000/svg">
@@ -280,7 +292,6 @@
 	<div class="golgi-caption" id="target-epitope"></div>
 </div>
 <div id="hud-cards"></div>
-</div>
 </div>
 <div class="acknowledgements">
 	<h3>Credits</h3>

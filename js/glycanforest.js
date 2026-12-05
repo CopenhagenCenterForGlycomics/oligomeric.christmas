@@ -6,26 +6,41 @@ const dpr = window.devicePixelRatio || 1;
 
 
 const GROWTH_RATE = 1000;
+
+// How much larger than the viewport the world (#forest's canvases) is
+// rendered internally before being visually scaled back down to fit (see
+// ZOOM usage in js/oligomerry.js) - gives glycans/elves more absolute
+// room to spread out before anything looks cramped, at the cost of each
+// sprite reading a bit smaller on screen. Sprite-level constants
+// (TREE_SCALE, elf size, lifetime bars, etc) are deliberately NOT scaled
+// by this - only the handful of constants below that define the
+// stack/forest's layout relative to the real, unscaled HUD need to move
+// in lockstep with it.
+const ZOOM = 1.4;
+
 // HUD_TOP is where the golgi badge/card row starts (clear of the town
 // skyline image); TOP_MARGIN is where the stack/forest are allowed to
-// start, so they never render under the HUD.
-const HUD_TOP = dpr * 170;
-const TOP_MARGIN = dpr * 300;
+// start, so they never render under the HUD. Scaled by ZOOM because the
+// real #hud stays full-size while the world shrinks by 1/ZOOM - without
+// this, the effective on-screen clearance below the HUD would shrink
+// along with everything else, and content would creep up behind it.
+const HUD_TOP = dpr * 170 * ZOOM;
+const TOP_MARGIN = dpr * 300 * ZOOM;
 const TREE_SCALE = 0.5;
 
 // Classical Golgi stack geometry: cis sits at the bottom of the page,
 // trans at the vertical middle - cargo climbs the stack a cisterna at
 // a time rather than growing continuously, so its height always
 // reflects which factory currently holds it.
-const STACK_GAP = dpr * 24;
+const STACK_GAP = dpr * 24 * ZOOM;
 
 // Display forest - where finished glycans end up - is a thin strip
 // pinned just above the trans face rather than sprawling across most
 // of the screen, so the stack below it (the actual factory) gets the
 // bulk of the space. Smaller band, same tree count, so it also reads
 // denser for free.
-const FOREST_HEIGHT = dpr * 200;
-const FOREST_GAP = dpr * 24;
+const FOREST_HEIGHT = dpr * 200 * ZOOM;
+const FOREST_GAP = dpr * 24 * ZOOM;
 
 // How long a stage-to-stage climb takes - quick relative to a
 // factory's multi-second dwell time, so it reads as "stepping up into
@@ -385,4 +400,4 @@ class GlycanForest {
 }
 
 export default GlycanForest;
-export { TOP_MARGIN, HUD_TOP, MAX_GROWING_PER_STAGE };
+export { TOP_MARGIN, HUD_TOP, MAX_GROWING_PER_STAGE, ZOOM };
