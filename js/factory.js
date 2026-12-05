@@ -1,16 +1,29 @@
 const HARD_RESIDUE_CAP = 30;
 
+// Odds an enzyme actually acts when the only (or best-weighted) eligible
+// substrate is a fork point - a residue that already has one child, so
+// accepting it creates or extends a branch rather than extending the
+// tree's true growing tip. Low on purpose: branching should stay a real,
+// occasional risk, not the default outcome, but not impossible either.
+const FORK_ACCEPT_PROBABILITY = 0.2;
+
 // Which substrate identifiers each donor's enzyme can land on. Shared by
 // the in-factory substrate filter and by entry-stage routing (see
 // `accepts`), so a tree's starting stage is derived from this table
 // rather than a separate hard-coded assumption.
+//
+// Chained end to end to match real N-glycan maturation: GnT-I/II add
+// GlcNAc onto the mannose core, FUT8 core-fucosylates that GlcNAc (or
+// GalNAc caps it instead, forming LacdiNAc), and GalT/ST finish the
+// antenna with Gal then NeuAc - each stage's own output is a valid input
+// for the next, so a tree can actually walk the whole chain without being
+// forced to branch or stall partway.
 const SUBSTRATE_COMPATIBILITY = {
   Gal: ['GlcNAc','GalNAc','Fuc','Glc'],
   GalNAc: ['GlcNAc'],
-  GlcA: ['Gal','GalNAc','Man','GlcNAc'],
+  GlcNAc: ['Man'],
   Man: ['GlcNAc','Man'],
-  Xyl: ['Gal','Man'],
-  Fuc: ['Gal','Man','Glc'],
+  Fuc: ['GlcNAc'],
   NeuAc: ['Gal'],
 };
 
@@ -25,6 +38,28 @@ const filter_depth = (substrate) => {
     }
   }
   return true;
+};
+
+// Picks randomly from `candidates`, weighted rather than uniform - used to
+// favour the current growing frontier over an earlier fork point without
+// making either outcome impossible (see `targetFor()`'s depth-squared
+// weighting below). `total <= 0` (including the empty-candidates case)
+// falls back to a plain uniform pick, matching what an empty array already
+// did before this existed (`candidates[0]` -> undefined).
+const weighted_pick = (candidates,weight) => {
+  let weights = candidates.map(weight);
+  let total = weights.reduce( (a,b) => a+b, 0 );
+  if (total <= 0) {
+    return candidates[Math.floor(Math.random()*candidates.length)];
+  }
+  let roll = Math.random()*total;
+  for (let i = 0; i < candidates.length; i++) {
+    roll -= weights[i];
+    if (roll < 0) {
+      return candidates[i];
+    }
+  }
+  return candidates[candidates.length-1];
 };
 
 // A Golgi compartment. Holds up to `capacity` glycans at a time; every
@@ -124,9 +159,24 @@ class Factory {
       res => res.r.children.length < 2,
       res => (! res.t.active) && (! res.r.active)
     ].reduce( (arr,func) => arr.filter(func) , candidates);
-    return potential[Math.floor(Math.random()*potential.length)];
+    // Weighted toward depth, not uniform - a shallow fork point (e.g. the
+    // root) is still eligible here, but should rarely win over extending
+    // the tree's actual growing tip. Quadratic so the bias is strong when
+    // the depth gap is big (a stale root loses to a mature tip almost
+    // always), weak when it's small (a fork near the current tip stays a
+    // live risk).
+    let chosen = weighted_pick(potential, c => c.r.depth*c.r.depth);
+    // Live-measured: a large share of branch-creating deliveries happen
+    // when a fork point is the ONLY eligible substrate, so no amount of
+    // weighting-among-candidates can help - the enzyme has to be able to
+    // decline outright. Declining just means no delivery this round, the
+    // same as any other "no valid target" tick (see elfpack.js).
+    if (chosen && chosen.r.children.length === 1 && Math.random() >= FORK_ACCEPT_PROBABILITY) {
+      return undefined;
+    }
+    return chosen;
   }
 }
 
 export default Factory;
-export { accepts };
+export { accepts, HARD_RESIDUE_CAP };

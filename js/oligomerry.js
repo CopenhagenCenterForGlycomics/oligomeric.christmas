@@ -1,8 +1,8 @@
 import DeliveryElf from './deliveryelf';
-import GlycanForest from './glycanforest';
+import GlycanForest, { MAX_GROWING_PER_STAGE } from './glycanforest';
 import ElfPack from './elfpack';
 import { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon } from './elfpack';
-import Factory, { accepts } from './factory';
+import Factory, { accepts, HARD_RESIDUE_CAP } from './factory';
 import DonorPool from './donorpool';
 import CostLedger from './costledger';
 import SupplyTransport from './supplytransport';
@@ -12,25 +12,37 @@ const TOTAL_ELF_POOL = 15;
 const MAX_PACK_POPULATION = 4;
 const NUTRIENT_BONUS = 2;
 
-// The Golgi stack: a tree moves through these in order. Each stage is a
+// The Golgi stack: a tree moves through these in order, matching real
+// N-glycan maturation - GnT-I/II add GlcNAc onto the mannose core, FUT8
+// core-fucosylates it (or GalNAc caps it instead, forming LacdiNAc), then
+// GalT/ST finish the antenna with Gal then NeuAc. Each stage is a
 // compartment (Factory) with its own residency odds and headcount -
 // NeuAc capping a glycan is the most "trans"/terminal step biologically,
 // so it sits last, after Gal has had a chance to create its substrate.
 const PIPELINE_DEFS = [
   { cargo: 'Man',    population: 3, capacity: 3, exitRate: 0.18 },
-  { cargo: 'GalNAc', population: 2, capacity: 3, exitRate: 0.16 },
-  { cargo: 'GlcA',   population: 2, capacity: 3, exitRate: 0.14 },
-  { cargo: 'Xyl',    population: 3, capacity: 2, exitRate: 0.14 },
+  { cargo: 'GlcNAc', population: 2, capacity: 3, exitRate: 0.16 },
+  { cargo: 'Fuc',    population: 2, capacity: 3, exitRate: 0.14 },
+  { cargo: 'GalNAc', population: 3, capacity: 2, exitRate: 0.14 },
   { cargo: 'Gal',    population: 2, capacity: 2, exitRate: 0.12 },
   { cargo: 'NeuAc',  population: 3, capacity: 2, exitRate: 0.10 },
 ];
+
+// The puzzle target: a finished glycan is judged by whether its terminal
+// residues match this sequence, root-to-leaf. Suffix match rather than a
+// full-path match, since every tree starts from a random root (see
+// TREE_ROOTS in glycanforest.js) - only "does it end the way we want"
+// is meaningful, and it's all the sim's chemistry can honestly claim
+// anyway (addChild hardcodes link/anomer, so there's no real linkage to
+// match beyond residue order).
+const TARGET_EPITOPE = ['Gal','NeuAc'];
 
 // cis -> trans accent colour per stage, matching the golgi-stack gradient
 // in index.html, so each card visually belongs to its stretch of the stack.
 const STAGE_COLORS = ['#3fa9c9','#55b299','#6cba6c','#8ebf55','#b8b24a','#e3a33c'];
 
 // Adjacent pairs of pipeline stages share one (double-height) cisterna -
-// Man+GalNAc, GlcA+Xyl, Gal+NeuAc - rather than each stage getting its
+// Man+GlcNAc, Fuc+GalNAc, Gal+NeuAc - rather than each stage getting its
 // own thin band. Each stage still keeps its own Factory/donor
 // pool/elf pack; only the visual compartment is shared.
 const CISTERNA_GROUP_SIZE = 2;
@@ -73,6 +85,11 @@ let canvas_size = size_canvases();
 let forest = new GlycanForest(document.querySelector('#tree_canvas'),CISTERNA_COUNT);
 
 forest.margin = 1.5*ELF_PACK_WIDTH;
+// CISTERNA_COUNT (3) is the visual grouping, not the real pipeline stage
+// count (6) - using it for the growing-tree cap too would throttle the
+// whole pipeline to half its intended concurrency purely as a side effect
+// of merging bands for layout. Restore the pre-merge ceiling explicitly.
+forest.maxGrowing = PIPELINE_DEFS.length * MAX_GROWING_PER_STAGE;
 forest.resize();
 
 const donorPool = new DonorPool(PIPELINE_DEFS.map( def => def.cargo ));
@@ -86,26 +103,78 @@ const costLedger = new CostLedger();
 const supplyTransports = PIPELINE_DEFS.map( def => new SupplyTransport(def.cargo,{donor: def.cargo, bonus: NUTRIENT_BONUS}) );
 
 const factories = PIPELINE_DEFS.map( def => new Factory(def.cargo,{capacity: def.capacity, exitRate: def.exitRate}) );
-factories.forEach( (factory,i) => {
-  let next = factories[i+1];
-  factory.onRelease = next
-    ? (tree) => { next.admit(tree); forest.setTreeStage(tree,group_of(i+1)); }
-    : (tree) => tree.notifyPipelineDone();
-});
+
+// `factories`/`packs`/`supplyTransports` keep their fixed, original
+// identity forever - a pack is permanently its one enzyme's workforce, it
+// never needs to move. `stageOrder` is the mutable, player-reorderable
+// arrangement of those same Factory objects - position in this array,
+// not index in `factories`, is "where in the cis->trans sequence this
+// enzyme currently sits."
+let stageOrder = factories.slice();
+const position_of = (factory) => stageOrder.indexOf(factory);
+
+// Tally of how every glycan that's ever finished the pipeline turned out -
+// the puzzle's scoreboard. Checked in priority order: a tree that hit the
+// hard residue cap is judged on that alone (the most catastrophic failure,
+// and the cheapest check), then branching (more than one leaf), then
+// whether its one remaining path ends in TARGET_EPITOPE.
+const scorecard = { onTarget: 0, offTarget: 0, branched: 0, degenerate: 0 };
+
+const classify = (tree) => {
+  if ([...tree.sugar.composition()].length >= HARD_RESIDUE_CAP) {
+    return 'degenerate';
+  }
+  let paths = tree.sugar.paths().map( p => [...p].reverse().map( r => r.identifier ) );
+  if (paths.length > 1) {
+    return 'branched';
+  }
+  let suffix = paths[0].slice(-TARGET_EPITOPE.length).join('>');
+  return suffix === TARGET_EPITOPE.join('>') ? 'onTarget' : 'offTarget';
+};
+
+// Re-derives the hand-off chain from the current `stageOrder` - called at
+// startup and again after every reorder, so "next factory" always means
+// "whoever currently sits one position later," not a fixed array slot.
+const rewire = () => {
+  stageOrder.forEach( (factory,i) => {
+    let next = stageOrder[i+1];
+    factory.onRelease = next
+      ? (tree) => { next.admit(tree); forest.setTreeStage(tree,group_of(i+1)); }
+      : (tree) => { tree.classification = classify(tree); scorecard[tree.classification]++; tree.notifyPipelineDone(); };
+  });
+};
+rewire();
 
 // A tree's root chemistry decides where it enters the stack, rather
 // than every root squatting in Man's capacity regardless of whether Man
-// can do anything with it - first stage (in cis->trans order) whose
-// enzyme actually accepts this root, falling back to the first stage.
+// can do anything with it - first stage, in the *current* cis->trans
+// order, whose enzyme actually accepts this root, falling back to the
+// first position.
 const entry_stage_for = (identifier) => {
-  let idx = factories.findIndex( factory => accepts(factory.cargoType,identifier) );
-  return idx >= 0 ? idx : 0;
+  let factory = stageOrder.find( factory => accepts(factory.cargoType,identifier) );
+  return factory ? position_of(factory) : 0;
 };
 
 forest.onTreeCreated = (tree) => {
   let stage = entry_stage_for(tree.sugar.root.identifier);
-  factories[stage].admit(tree);
+  stageOrder[stage].admit(tree);
   forest.setTreeStage(tree,group_of(stage));
+};
+
+// Swaps two adjacent positions - always valid, nothing chemically
+// requires a particular order, that's the whole point of the mechanic.
+const swap_positions = (posA,posB) => {
+  [stageOrder[posA], stageOrder[posB]] = [stageOrder[posB], stageOrder[posA]];
+  rewire();
+  // Trees already sitting in either factory need their on-screen band
+  // updated immediately, not just on their next hand-off - setTreeStage
+  // already glides (rather than snaps) for an already-placed tree, so
+  // this reuses the existing hand-off animation for free.
+  [[stageOrder[posA],posA],[stageOrder[posB],posB]].forEach( ([factory,newPos]) => {
+    [...factory.residents, ...factory.waiting].forEach( tree => forest.setTreeStage(tree,group_of(newPos)) );
+  });
+  set_positions();
+  build_hud();
 };
 
 forest.startGrowing();
@@ -173,7 +242,7 @@ const set_bar = (bar_el,fraction) => {
 
 const build_hud = () => {
   hud.innerHTML = '';
-  factories.forEach( (factory,i) => {
+  stageOrder.forEach( (factory,i) => {
     let card = document.createElement('div');
     card.className = 'factory-card';
     card.style.borderTopColor = STAGE_COLORS[i];
@@ -188,9 +257,15 @@ const build_hud = () => {
         <span data-role="population"></span>
         <button type="button" data-action="inc">+</button>
       </div>
+      <div class="factory-elves" data-role="reorder">
+        <button type="button" data-action="move-earlier">&#9664;</button>
+        <button type="button" data-action="move-later">&#9654;</button>
+      </div>
     `;
     card.querySelector('[data-action="dec"]').addEventListener('click', () => adjust_population(factory,-1));
     card.querySelector('[data-action="inc"]').addEventListener('click', () => adjust_population(factory,1));
+    card.querySelector('[data-action="move-earlier"]').addEventListener('click', () => swap_positions(i,i-1));
+    card.querySelector('[data-action="move-later"]').addEventListener('click', () => swap_positions(i,i+1));
     hud.appendChild(card);
     get_cargo_icon(factory.cargoType).then( icon => {
       card.querySelector('[data-role="icon"]').appendChild(icon);
@@ -204,11 +279,20 @@ const build_hud = () => {
     <div data-role="pool"></div>
   `;
   hud.appendChild(cost_card);
+  let score_card = document.createElement('div');
+  score_card.className = 'factory-card cost-card';
+  score_card.innerHTML = `
+    <div class="factory-name">Target yield</div>
+    <div class="bar"><div class="bar-fill" data-role="yield-fill"></div></div>
+    <div data-role="yield-count"></div>
+    <div class="factory-waiting" data-role="yield-breakdown"></div>
+  `;
+  hud.appendChild(score_card);
   update_hud();
 };
 
 const update_hud = () => {
-  factories.forEach( (factory,i) => {
+  stageOrder.forEach( (factory,i) => {
     let card = hud.children[i];
     if ( ! card ) {
       return;
@@ -220,6 +304,8 @@ const update_hud = () => {
     card.querySelector('[data-role="population"]').textContent = factory.pack.population;
     card.querySelector('[data-action="dec"]').disabled = factory.pack.population <= 1;
     card.querySelector('[data-action="inc"]').disabled = factory.pack.population >= MAX_PACK_POPULATION || elf_pool_remaining() <= 0;
+    card.querySelector('[data-action="move-earlier"]').disabled = i <= 0;
+    card.querySelector('[data-action="move-later"]').disabled = i >= stageOrder.length - 1;
   });
   let cost_card = hud.children[factories.length];
   if ( ! cost_card ) {
@@ -228,6 +314,16 @@ const update_hud = () => {
   set_bar(cost_card.querySelector('[data-role="cost-fill"]'), 1 - (costLedger.spent / costLedger.allowance));
   cost_card.querySelector('[data-role="pool"]').textContent =
     `${elf_pool_remaining()} elves free` + (costLedger.overBudget ? ' - over budget!' : '');
+  let score_card = hud.children[factories.length + 1];
+  if ( ! score_card) {
+    return;
+  }
+  let total = scorecard.onTarget + scorecard.offTarget + scorecard.branched + scorecard.degenerate;
+  set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? scorecard.onTarget / total : 0);
+  score_card.querySelector('[data-role="yield-count"]').textContent =
+    `${scorecard.onTarget}/${total} on target`;
+  score_card.querySelector('[data-role="yield-breakdown"]').textContent =
+    `${scorecard.offTarget} off · ${scorecard.branched} branched · ${scorecard.degenerate} degenerate`;
 };
 
 // Each cisterna is a full-width horizontal band shared by a couple of
@@ -249,6 +345,8 @@ const packs = PIPELINE_DEFS.map( (def,i) => {
 });
 
 build_hud();
+
+document.getElementById('target-epitope').textContent = `target: ${TARGET_EPITOPE.join(' > ')}`;
 
 // Tone.js (~100KB) and tinsel-glycan.js's music module are only ever
 // fetched here, on first play - never from the page's main bundle.
@@ -276,7 +374,7 @@ document.getElementById('play-music').addEventListener('click', async () => {
 const set_positions = () => {
   let canvas_size = size_canvases();
   forest.resize();
-  packs.forEach( (pack,i) => position_pack(pack,i,canvas_size) );
+  factories.forEach( factory => position_pack(factory.pack,position_of(factory),canvas_size) );
 }
 set_positions();
 
@@ -298,7 +396,7 @@ requestAnimationFrame(() => {
       elf.render();
     }
   }
-  supplyTransports.forEach( (transport,i) => draw_charge_arc(ctx,transport,STAGE_COLORS[i]) );
+  supplyTransports.forEach( (transport,i) => draw_charge_arc(ctx,transport,STAGE_COLORS[position_of(factories[i])]) );
 });
 },100);
 

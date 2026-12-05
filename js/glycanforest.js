@@ -93,6 +93,18 @@ const draw_lifetime_bar = (ctx,tree,bounds) => {
   ctx.fillRect(x,y,LIFETIME_BAR_WIDTH*fraction,LIFETIME_BAR_HEIGHT);
 };
 
+// Colour for the marker baked onto a planted tree's permanent sprite,
+// keyed by the classification oligomerry.js already computed (see
+// `tree.classification`, set before `notifyPipelineDone()` runs - a plain
+// duck-typed property, the same way `tree.stage`/`tree.jitterX` are passed
+// in from outside this module).
+const CLASSIFICATION_COLORS = {
+  onTarget: 'rgba(70,190,90,0.9)',
+  offTarget: 'rgba(150,150,150,0.55)',
+  branched: 'rgba(224,160,50,0.9)',
+  degenerate: 'rgba(205,60,60,0.9)',
+};
+
 const plant_tree = (tree,forest) => {
   tree.planting = true;
   forest.trees.splice(forest.trees.indexOf(tree),1);
@@ -118,7 +130,18 @@ const plant_tree = (tree,forest) => {
   .to({y: target_y, x: target_x, scale: target_scale  },1000)
   .on('complete', () => {
     forest.planting_trees.splice(forest.planting_trees.indexOf(tree),1);
-    forest.planted_canvas.getContext('2d').drawImage(tree.canvas, tree.x, tree.y, tree.canvas.width*tree.scale, tree.canvas.height*tree.scale );
+    let ctx = forest.planted_canvas.getContext('2d');
+    ctx.drawImage(tree.canvas, tree.x, tree.y, tree.canvas.width*tree.scale, tree.canvas.height*tree.scale );
+    // Baked into this same one-time draw, since planted_canvas is never
+    // cleared/redrawn afterwards - there's no per-frame pass to add this
+    // later.
+    let marker_color = CLASSIFICATION_COLORS[tree.classification];
+    if (marker_color) {
+      ctx.beginPath();
+      ctx.arc(tree.x + 0.5*tree.canvas.width*tree.scale, tree.y + tree.canvas.height*tree.scale, 5*dpr, 0, Math.PI*2);
+      ctx.fillStyle = marker_color;
+      ctx.fill();
+    }
     tree.age = 0;
     forest.plantedTrees.push(tree);
   })
@@ -129,6 +152,13 @@ class GlycanForest {
   constructor(canvas,stageCount=1) {
     this.canvas = canvas;
     this.stageCount = stageCount;
+    // Pipeline throughput cap, not band geometry - deliberately a separate,
+    // overridable property (same pattern as `margin` below) rather than
+    // derived from `stageCount` every time it's read, since `stageCount`
+    // can mean "visual cisterna bands" (fewer than the real pipeline stage
+    // count, if stages are grouped) while this needs to track actual
+    // pipeline concurrency.
+    this.maxGrowing = stageCount * MAX_GROWING_PER_STAGE;
     this.margin = 0;
     this.planting_trees = [];
     this.planting_canvas = document.createElement('canvas');
@@ -229,7 +259,7 @@ class GlycanForest {
   }
 
   addTree() {
-    if (this.trees.length >= this.stageCount * MAX_GROWING_PER_STAGE) {
+    if (this.trees.length >= this.maxGrowing) {
       return;
     }
     let new_tree = new GlycanTree(TREE_ROOTS[Math.floor(Math.random()*TREE_ROOTS.length)]);
@@ -350,4 +380,4 @@ class GlycanForest {
 }
 
 export default GlycanForest;
-export { TOP_MARGIN, HUD_TOP };
+export { TOP_MARGIN, HUD_TOP, MAX_GROWING_PER_STAGE };

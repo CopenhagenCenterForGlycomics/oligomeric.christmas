@@ -22,13 +22,12 @@ const get_cargo_icon = async (cargo) => {
   return res;
 };
 
-get_cargo_icon('Xyl');
 get_cargo_icon('Man');
 get_cargo_icon('Glc');
 get_cargo_icon('Gal');
 get_cargo_icon('GalNAc');
 get_cargo_icon('Fuc');
-get_cargo_icon('GlcA');
+get_cargo_icon('GlcNAc');
 get_cargo_icon('NeuAc');
 
 
