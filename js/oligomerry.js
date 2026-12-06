@@ -28,14 +28,25 @@ const PIPELINE_DEFS = [
   { cargo: 'NeuAc',  population: 3, capacity: 2, exitRate: 0.10 },
 ];
 
-// The puzzle target: a finished glycan is judged by whether its terminal
-// residues match this sequence, root-to-leaf. Suffix match rather than a
-// full-path match, since every tree starts from a random root (see
-// TREE_ROOTS in glycanforest.js) - only "does it end the way we want"
-// is meaningful, and it's all the sim's chemistry can honestly claim
-// anyway (addChild hardcodes link/anomer, so there's no real linkage to
-// match beyond residue order).
-const TARGET_EPITOPE = ['Gal','NeuAc'];
+// The puzzle targets: a finished glycan is judged by whether its
+// terminal residues match one of these sequences, root-to-leaf. Suffix
+// match rather than a full-path match, since every tree starts from a
+// random root (see TREE_ROOTS in glycanforest.js) - only "does it end
+// the way we want" is meaningful, and it's all the sim's chemistry can
+// honestly claim anyway (addChild hardcodes link/anomer, so there's no
+// real linkage to match beyond residue order).
+//
+// Per SUBSTRATE_COMPATIBILITY in factory.js, Gal/GalNAc/Fuc all accept
+// GlcNAc as a substrate - these three genuinely compete for the same
+// upstream GlcNAc tip, so favouring one (via staffing/reorder/donor
+// choices) really does starve the others. Rounds introduce these one at
+// a time (see active_targets below) and require satisfying all
+// introduced targets at once, not swapping one for another.
+const TARGET_EPITOPES = [
+  ['Gal','NeuAc'],     // sialylated LacNAc cap
+  ['GlcNAc','GalNAc'], // LacdiNAc cap
+  ['GlcNAc','Fuc'],    // core fucosylation
+];
 
 // cis -> trans accent colour per stage, matching the golgi-stack gradient
 // in index.html, so each card visually belongs to its stretch of the stack.
@@ -140,30 +151,48 @@ const ROUND_TARGET_STEP = 0.03;
 const ROUND_TARGET_CAP = 0.4;
 const round_target = (round) => Math.min(ROUND_BASE_TARGET + (round-1)*ROUND_TARGET_STEP, ROUND_TARGET_CAP);
 
+// Target i becomes active starting at round (i+1) - round 1 is just
+// TARGET_EPITOPES[0], round 2 adds [1] too, round 3+ has all three (the
+// list never grows past what's defined). Each active target's own
+// threshold ramps on round_target's usual clock, but counted from when
+// *that* target was introduced - round_target(round - i) - so a freshly
+// -added target starts at the easy base rate while earlier ones keep
+// getting harder. That's the "fulfill the previous target(s) plus the
+// current one" behaviour: passing a round needs every active target's
+// own bar cleared at once.
+const active_targets = (round) => TARGET_EPITOPES.slice(0, Math.min(round, TARGET_EPITOPES.length));
+const target_threshold = (targetIndex,round) => round_target(round - targetIndex);
+
 let round = 1;
 let roundOutcomes = [];
 
 const roundBanner = document.getElementById('round-banner');
 let roundBannerTimeout;
-const announce_round = (passed,rate,target) => {
+const announce_round = (passed,targetResults) => {
   clearTimeout(roundBannerTimeout);
+  let detail = targetResults
+    .map( t => `${t.target.join('>')} ${Math.round(t.rate*100)}%/${Math.round(t.threshold*100)}%` )
+    .join(', ');
   roundBanner.textContent = passed
-    ? `Round ${round} passed! ${Math.round(rate*100)}% on target (needed ${Math.round(target*100)}%) - onto round ${round+1}`
-    : `Round ${round}: ${Math.round(rate*100)}% on target (needed ${Math.round(target*100)}%) - try again`;
+    ? `Round ${round} passed! (${detail}) - onto round ${round+1}`
+    : `Round ${round}: (${detail}) - try again`;
   roundBanner.classList.remove('pass','fail');
   roundBanner.classList.add(passed ? 'pass' : 'fail','show');
   roundBannerTimeout = setTimeout( () => roundBanner.classList.remove('show'), 4500);
 };
 
-const recordRoundOutcome = (classification) => {
-  scorecard[classification]++;
-  roundOutcomes.push(classification);
+const recordRoundOutcome = (result) => {
+  scorecard[result.classification]++;
+  roundOutcomes.push(result);
   if (roundOutcomes.length >= ROUND_LENGTH) {
-    let onTarget = roundOutcomes.filter( c => c === 'onTarget' ).length;
-    let rate = onTarget / roundOutcomes.length;
-    let target = round_target(round);
-    let passed = rate >= target;
-    announce_round(passed,rate,target);
+    let targetResults = active_targets(round).map( (target,i) => {
+      let matched = roundOutcomes.filter( o => o.targetIndex === i ).length;
+      let rate = matched / roundOutcomes.length;
+      let threshold = target_threshold(i,round);
+      return { target, rate, threshold, passed: rate >= threshold };
+    });
+    let passed = targetResults.every( t => t.passed );
+    announce_round(passed,targetResults);
     if (passed) {
       round++;
     }
@@ -174,14 +203,20 @@ const recordRoundOutcome = (classification) => {
 
 const classify = (tree) => {
   if ([...tree.sugar.composition()].length >= HARD_RESIDUE_CAP) {
-    return 'degenerate';
+    return { classification: 'degenerate' };
   }
   let paths = tree.sugar.paths().map( p => [...p].reverse().map( r => r.identifier ) );
   if (paths.length > 1) {
-    return 'branched';
+    return { classification: 'branched' };
   }
-  let suffix = paths[0].slice(-TARGET_EPITOPE.length).join('>');
-  return suffix === TARGET_EPITOPE.join('>') ? 'onTarget' : 'offTarget';
+  for (let i = 0; i < TARGET_EPITOPES.length; i++) {
+    let target = TARGET_EPITOPES[i];
+    let suffix = paths[0].slice(-target.length).join('>');
+    if (suffix === target.join('>')) {
+      return { classification: 'onTarget', targetIndex: i };
+    }
+  }
+  return { classification: 'offTarget' };
 };
 
 // Re-derives the hand-off chain from the current `stageOrder` - called at
@@ -192,7 +227,7 @@ const rewire = () => {
     let next = stageOrder[i+1];
     factory.onRelease = next
       ? (tree) => { next.admit(tree); forest.setTreeStage(tree,group_of(i+1)); }
-      : (tree) => { tree.classification = classify(tree); recordRoundOutcome(tree.classification); tree.notifyPipelineDone(); };
+      : (tree) => { let result = classify(tree); tree.classification = result.classification; recordRoundOutcome(result); tree.notifyPipelineDone(); };
   });
 };
 rewire();
@@ -337,6 +372,7 @@ const build_hud = () => {
     <div class="factory-name" data-role="round-title"></div>
     <div class="bar"><div class="bar-fill" data-role="yield-fill"></div></div>
     <div data-role="yield-count"></div>
+    <div data-role="yield-targets"></div>
     <div class="factory-waiting" data-role="yield-breakdown"></div>
   `;
   hud.appendChild(score_card);
@@ -371,15 +407,20 @@ const update_hud = () => {
     return;
   }
   let total = roundOutcomes.length;
-  let onTarget = roundOutcomes.filter( c => c === 'onTarget' ).length;
-  let offTarget = roundOutcomes.filter( c => c === 'offTarget' ).length;
-  let branched = roundOutcomes.filter( c => c === 'branched' ).length;
-  let degenerate = roundOutcomes.filter( c => c === 'degenerate' ).length;
-  score_card.querySelector('[data-role="round-title"]').textContent =
-    `Round ${round} · target ${Math.round(round_target(round)*100)}%`;
+  let onTarget = roundOutcomes.filter( o => o.classification === 'onTarget' ).length;
+  let offTarget = roundOutcomes.filter( o => o.classification === 'offTarget' ).length;
+  let branched = roundOutcomes.filter( o => o.classification === 'branched' ).length;
+  let degenerate = roundOutcomes.filter( o => o.classification === 'degenerate' ).length;
+  score_card.querySelector('[data-role="round-title"]').textContent = `Round ${round}`;
   set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? onTarget / total : 0);
   score_card.querySelector('[data-role="yield-count"]').textContent =
     `${onTarget}/${total} on target (of ${ROUND_LENGTH})`;
+  score_card.querySelector('[data-role="yield-targets"]').innerHTML = active_targets(round).map( (target,i) => {
+    let matched = roundOutcomes.filter( o => o.targetIndex === i ).length;
+    let threshold = target_threshold(i,round);
+    let ok = total > 0 && (matched/total) >= threshold;
+    return `<div class="yield-target ${ok ? 'ok' : 'fail'}">${target.join('>')} ${matched}/${total} (&ge;${Math.round(threshold*100)}%)</div>`;
+  }).join('');
   score_card.querySelector('[data-role="yield-breakdown"]').textContent =
     `${offTarget} off · ${branched} branched · ${degenerate} degenerate`;
 };
@@ -404,7 +445,8 @@ const packs = PIPELINE_DEFS.map( (def,i) => {
 
 build_hud();
 
-document.getElementById('target-epitope').textContent = `target: ${TARGET_EPITOPE.join(' > ')}`;
+document.getElementById('target-epitope').textContent =
+  `targets: ${TARGET_EPITOPES.map( t => t.join('>') ).join(' · ')}`;
 
 // Tone.js (~100KB) and tinsel-glycan.js's music module are only ever
 // fetched here, on first play - never from the page's main bundle.
