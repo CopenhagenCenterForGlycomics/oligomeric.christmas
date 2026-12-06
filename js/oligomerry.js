@@ -122,11 +122,55 @@ let stageOrder = factories.slice();
 const position_of = (factory) => stageOrder.indexOf(factory);
 
 // Tally of how every glycan that's ever finished the pipeline turned out -
-// the puzzle's scoreboard. Checked in priority order: a tree that hit the
-// hard residue cap is judged on that alone (the most catastrophic failure,
-// and the cheapest check), then branching (more than one leaf), then
-// whether its one remaining path ends in TARGET_EPITOPE.
+// a lifetime record, kept for its own sake even though the HUD itself
+// (see roundOutcomes below) only ever looks at the current round's
+// batch - a cumulative total dilutes any single decision into
+// meaninglessness as a session runs long, which is exactly what rounds
+// fix for the player-facing score.
 const scorecard = { onTarget: 0, offTarget: 0, branched: 0, degenerate: 0 };
+
+// Rounds: judge a fixed batch of ROUND_LENGTH finished trees against a
+// threshold, then start a fresh batch - gives a short, responsive score
+// (a handful of trees, not a lifetime total) and a real goal/progression
+// structure (pass or try again, bar raised each round) in one number.
+// Never a hard wall: a failed round just repeats at the same threshold.
+const ROUND_LENGTH = 20;
+const ROUND_BASE_TARGET = 0.05;
+const ROUND_TARGET_STEP = 0.03;
+const ROUND_TARGET_CAP = 0.4;
+const round_target = (round) => Math.min(ROUND_BASE_TARGET + (round-1)*ROUND_TARGET_STEP, ROUND_TARGET_CAP);
+
+let round = 1;
+let roundOutcomes = [];
+
+const roundBanner = document.getElementById('round-banner');
+let roundBannerTimeout;
+const announce_round = (passed,rate,target) => {
+  clearTimeout(roundBannerTimeout);
+  roundBanner.textContent = passed
+    ? `Round ${round} passed! ${Math.round(rate*100)}% on target (needed ${Math.round(target*100)}%) - onto round ${round+1}`
+    : `Round ${round}: ${Math.round(rate*100)}% on target (needed ${Math.round(target*100)}%) - try again`;
+  roundBanner.classList.remove('pass','fail');
+  roundBanner.classList.add(passed ? 'pass' : 'fail','show');
+  roundBannerTimeout = setTimeout( () => roundBanner.classList.remove('show'), 4500);
+};
+
+const recordRoundOutcome = (classification) => {
+  scorecard[classification]++;
+  roundOutcomes.push(classification);
+  if (roundOutcomes.length >= ROUND_LENGTH) {
+    let onTarget = roundOutcomes.filter( c => c === 'onTarget' ).length;
+    let rate = onTarget / roundOutcomes.length;
+    let target = round_target(round);
+    let passed = rate >= target;
+    announce_round(passed,rate,target);
+    if (passed) {
+      round++;
+    }
+    roundOutcomes = [];
+    update_hud();
+  }
+};
 
 const classify = (tree) => {
   if ([...tree.sugar.composition()].length >= HARD_RESIDUE_CAP) {
@@ -148,7 +192,7 @@ const rewire = () => {
     let next = stageOrder[i+1];
     factory.onRelease = next
       ? (tree) => { next.admit(tree); forest.setTreeStage(tree,group_of(i+1)); }
-      : (tree) => { tree.classification = classify(tree); scorecard[tree.classification]++; tree.notifyPipelineDone(); };
+      : (tree) => { tree.classification = classify(tree); recordRoundOutcome(tree.classification); tree.notifyPipelineDone(); };
   });
 };
 rewire();
@@ -290,7 +334,7 @@ const build_hud = () => {
   let score_card = document.createElement('div');
   score_card.className = 'factory-card cost-card';
   score_card.innerHTML = `
-    <div class="factory-name">Target yield</div>
+    <div class="factory-name" data-role="round-title"></div>
     <div class="bar"><div class="bar-fill" data-role="yield-fill"></div></div>
     <div data-role="yield-count"></div>
     <div class="factory-waiting" data-role="yield-breakdown"></div>
@@ -326,12 +370,18 @@ const update_hud = () => {
   if ( ! score_card) {
     return;
   }
-  let total = scorecard.onTarget + scorecard.offTarget + scorecard.branched + scorecard.degenerate;
-  set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? scorecard.onTarget / total : 0);
+  let total = roundOutcomes.length;
+  let onTarget = roundOutcomes.filter( c => c === 'onTarget' ).length;
+  let offTarget = roundOutcomes.filter( c => c === 'offTarget' ).length;
+  let branched = roundOutcomes.filter( c => c === 'branched' ).length;
+  let degenerate = roundOutcomes.filter( c => c === 'degenerate' ).length;
+  score_card.querySelector('[data-role="round-title"]').textContent =
+    `Round ${round} · target ${Math.round(round_target(round)*100)}%`;
+  set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? onTarget / total : 0);
   score_card.querySelector('[data-role="yield-count"]').textContent =
-    `${scorecard.onTarget}/${total} on target`;
+    `${onTarget}/${total} on target (of ${ROUND_LENGTH})`;
   score_card.querySelector('[data-role="yield-breakdown"]').textContent =
-    `${scorecard.offTarget} off · ${scorecard.branched} branched · ${scorecard.degenerate} degenerate`;
+    `${offTarget} off · ${branched} branched · ${degenerate} degenerate`;
 };
 
 // Each cisterna is a full-width horizontal band shared by a couple of

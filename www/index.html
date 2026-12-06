@@ -215,6 +215,34 @@
 		.bar .bar-fill.empty {
 			background: #c44;
 		}
+		#round-banner {
+			position: absolute;
+			top: 310px;
+			left: 50%;
+			transform: translateX(-50%);
+			background: rgba(255,255,255,0.92);
+			border-radius: 8px;
+			border-top: 4px solid #ccc;
+			padding: 8px 18px;
+			font-family: Helvetica, sans-serif;
+			font-weight: bold;
+			font-size: 12px;
+			text-align: center;
+			box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+			opacity: 0;
+			pointer-events: none;
+			transition: opacity 0.4s ease;
+			z-index: 6;
+		}
+		#round-banner.show {
+			opacity: 1;
+		}
+		#round-banner.pass {
+			border-top-color: #4a8;
+		}
+		#round-banner.fail {
+			border-top-color: #d93;
+		}
 		.factory-epitope {
 			font-size: 9px;
 			color: #778;
@@ -293,6 +321,7 @@
 </div>
 <div id="hud-cards"></div>
 </div>
+<div id="round-banner"></div>
 <div class="acknowledgements">
 	<h3>Credits</h3>
 	<p>
