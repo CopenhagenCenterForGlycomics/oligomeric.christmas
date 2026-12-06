@@ -283,6 +283,17 @@ var renderSugar = seq => {
 
 // Properties x & y
 
+// Which linkage type (glycan.js's Monosaccharide.LINKAGES) a tree's own
+// aglycon root needs for its first residue - N for Asn (N-glycosylation),
+// O for Ser/Thr/Hyl (the various O-glycosylation types). Every other
+// residue in the tree uses an ordinary numeric ring-position link, same
+// as always.
+var AGLYCON_LINKAGES = {
+  Asn: 'N',
+  Ser: 'O',
+  Thr: 'O',
+  Hyl: 'O'
+};
 class GlycanTree {
   constructor(sequence) {
     this.canvas = document.createElement('canvas');
@@ -306,7 +317,8 @@ class GlycanTree {
     var mono = new mono_clazz(seq);
     mono.anomer = 'u';
     mono.parent_linkage = 1;
-    res.addChild(link, mono);
+    var aglycon_kind = AGLYCON_LINKAGES[res.identifier];
+    res.addChild(aglycon_kind ? mono_clazz.LINKAGES[aglycon_kind] : link, mono);
     this.renderer.refresh();
   }
 }
@@ -317,26 +329,43 @@ class GlycanTree {
 
 var glycanforest_dpr = window.devicePixelRatio || 1;
 var GROWTH_RATE = 1000;
+
+// How much larger than the viewport the world (#forest's canvases) is
+// rendered internally - the player's own camera (see js/oligomerry.js)
+// starts fully zoomed out (the whole thing scaled down to exactly fit
+// the viewport) and can zoom/pan in from there. Bigger than Phase 5's
+// fixed 1.4x: cisterna bands need enough absolute headroom that a
+// growing glycan is fully visible rather than hard-clipped (see
+// bandBounds()/render() below) - sprite-level constants (TREE_SCALE, elf
+// size, lifetime bars, etc) are deliberately NOT scaled by this, only
+// the handful of constants below that define the stack/forest's layout
+// relative to the real, unscaled HUD need to move in lockstep with it.
+var WORLD_ZOOM = 3.0;
+
 // HUD_TOP is where the golgi badge/card row starts (clear of the town
 // skyline image); TOP_MARGIN is where the stack/forest are allowed to
-// start, so they never render under the HUD.
-var HUD_TOP = glycanforest_dpr * 170;
-var TOP_MARGIN = glycanforest_dpr * 300;
+// start, so they never render under the HUD. Scaled by WORLD_ZOOM
+// because the real #hud stays full-size while the world's fully-
+// zoomed-out view shrinks by 1/WORLD_ZOOM - without this, the effective
+// on-screen clearance below the HUD would shrink along with everything
+// else, and content would creep up behind it.
+var HUD_TOP = glycanforest_dpr * 170 * WORLD_ZOOM;
+var TOP_MARGIN = glycanforest_dpr * 300 * WORLD_ZOOM;
 var TREE_SCALE = 0.5;
 
 // Classical Golgi stack geometry: cis sits at the bottom of the page,
 // trans at the vertical middle - cargo climbs the stack a cisterna at
 // a time rather than growing continuously, so its height always
 // reflects which factory currently holds it.
-var STACK_GAP = glycanforest_dpr * 24;
+var STACK_GAP = glycanforest_dpr * 24 * WORLD_ZOOM;
 
 // Display forest - where finished glycans end up - is a thin strip
 // pinned just above the trans face rather than sprawling across most
 // of the screen, so the stack below it (the actual factory) gets the
 // bulk of the space. Smaller band, same tree count, so it also reads
 // denser for free.
-var FOREST_HEIGHT = glycanforest_dpr * 200;
-var FOREST_GAP = glycanforest_dpr * 24;
+var FOREST_HEIGHT = glycanforest_dpr * 200 * WORLD_ZOOM;
+var FOREST_GAP = glycanforest_dpr * 24 * WORLD_ZOOM;
 
 // How long a stage-to-stage climb takes - quick relative to a
 // factory's multi-second dwell time, so it reads as "stepping up into
@@ -359,7 +388,14 @@ var ACTIVITY_THRESHOLD = 0.3;
 // How close two planted trees (in canvas pixels) have to be to count as
 // the same local cluster for supply-transport purposes.
 var CLUSTER_RADIUS = 150 * glycanforest_dpr;
-var TREE_ROOTS = ['GlcNAc(b1-4)GlcNAc', 'GalNAc', 'Man', 'Glc', 'Fuc'];
+
+// A tree spawns as a bare aglycon - what the glycan is actually attached
+// to - not a pre-built starting sugar. Its first real residue is just
+// another pipeline delivery now (see SUBSTRATE_COMPATIBILITY in
+// factory.js), not a free starting state: Asn initiates N-glycosylation,
+// Ser initiates mucin-type O-glycosylation, Thr initiates O-mannosylation,
+// Hyl initiates collagen-type O-glycosylation.
+var TREE_ROOTS = ['Asn', 'Ser', 'Thr', 'Hyl'];
 
 // Planted trees scatter through the (narrow) forest strip rather than
 // all crowding at one edge - depth (0 = far/small, 1 = near/large)
@@ -395,6 +431,18 @@ var draw_lifetime_bar = (ctx, tree, bounds) => {
   ctx.fillStyle = fraction <= 0 ? '#c44' : fraction < 0.4 ? '#d93' : '#4a8';
   ctx.fillRect(x, y, LIFETIME_BAR_WIDTH * fraction, LIFETIME_BAR_HEIGHT);
 };
+
+// Colour for the marker baked onto a planted tree's permanent sprite,
+// keyed by the classification oligomerry.js already computed (see
+// `tree.classification`, set before `notifyPipelineDone()` runs - a plain
+// duck-typed property, the same way `tree.stage`/`tree.jitterX` are passed
+// in from outside this module).
+var CLASSIFICATION_COLORS = {
+  onTarget: 'rgba(70,190,90,0.9)',
+  offTarget: 'rgba(150,150,150,0.55)',
+  branched: 'rgba(224,160,50,0.9)',
+  degenerate: 'rgba(205,60,60,0.9)'
+};
 var plant_tree = (tree, forest) => {
   tree.planting = true;
   forest.trees.splice(forest.trees.indexOf(tree), 1);
@@ -422,7 +470,18 @@ var plant_tree = (tree, forest) => {
     scale: target_scale
   }, 1000).on('complete', () => {
     forest.planting_trees.splice(forest.planting_trees.indexOf(tree), 1);
-    forest.planted_canvas.getContext('2d').drawImage(tree.canvas, tree.x, tree.y, tree.canvas.width * tree.scale, tree.canvas.height * tree.scale);
+    var ctx = forest.planted_canvas.getContext('2d');
+    ctx.drawImage(tree.canvas, tree.x, tree.y, tree.canvas.width * tree.scale, tree.canvas.height * tree.scale);
+    // Baked into this same one-time draw, since planted_canvas is never
+    // cleared/redrawn afterwards - there's no per-frame pass to add this
+    // later.
+    var marker_color = CLASSIFICATION_COLORS[tree.classification];
+    if (marker_color) {
+      ctx.beginPath();
+      ctx.arc(tree.x + 0.5 * tree.canvas.width * tree.scale, tree.y + tree.canvas.height * tree.scale, 5 * glycanforest_dpr, 0, Math.PI * 2);
+      ctx.fillStyle = marker_color;
+      ctx.fill();
+    }
     tree.age = 0;
     forest.plantedTrees.push(tree);
   }).start();
@@ -432,6 +491,13 @@ class GlycanForest {
     var stageCount = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : 1;
     this.canvas = canvas;
     this.stageCount = stageCount;
+    // Pipeline throughput cap, not band geometry - deliberately a separate,
+    // overridable property (same pattern as `margin` below) rather than
+    // derived from `stageCount` every time it's read, since `stageCount`
+    // can mean "visual cisterna bands" (fewer than the real pipeline stage
+    // count, if stages are grouped) while this needs to track actual
+    // pipeline concurrency.
+    this.maxGrowing = stageCount * MAX_GROWING_PER_STAGE;
     this.margin = 0;
     this.planting_trees = [];
     this.planting_canvas = document.createElement('canvas');
@@ -530,7 +596,7 @@ class GlycanForest {
     }).start();
   }
   addTree() {
-    if (this.trees.length >= this.stageCount * MAX_GROWING_PER_STAGE) {
+    if (this.trees.length >= this.maxGrowing) {
       return;
     }
     var new_tree = new glycantree(TREE_ROOTS[Math.floor(Math.random() * TREE_ROOTS.length)]);
@@ -670,13 +736,12 @@ var get_cargo_icon = /*#__PURE__*/function () {
     return _ref.apply(this, arguments);
   };
 }();
-get_cargo_icon('Xyl');
 get_cargo_icon('Man');
 get_cargo_icon('Glc');
 get_cargo_icon('Gal');
 get_cargo_icon('GalNAc');
 get_cargo_icon('Fuc');
-get_cargo_icon('GlcA');
+get_cargo_icon('GlcNAc');
 get_cargo_icon('NeuAc');
 
 // Workers idle at the two ends of their cisterna, not clustered in the
@@ -829,17 +894,38 @@ class ElfPack {
 ;// ./js/factory.js
 var HARD_RESIDUE_CAP = 30;
 
+// Odds an enzyme actually acts when the only (or best-weighted) eligible
+// substrate is a fork point - a residue that already has one child, so
+// accepting it creates or extends a branch rather than extending the
+// tree's true growing tip. Low on purpose: branching should stay a real,
+// occasional risk, not the default outcome, but not impossible either.
+var FORK_ACCEPT_PROBABILITY = 0.2;
+
 // Which substrate identifiers each donor's enzyme can land on. Shared by
 // the in-factory substrate filter and by entry-stage routing (see
 // `accepts`), so a tree's starting stage is derived from this table
 // rather than a separate hard-coded assumption.
+//
+// Chained end to end to match real N-glycan maturation: GnT-I/II add
+// GlcNAc onto the mannose core, FUT8 core-fucosylates that GlcNAc (or
+// GalNAc caps it instead, forming LacdiNAc), and GalT/ST finish the
+// antenna with Gal then NeuAc - each stage's own output is a valid input
+// for the next, so a tree can actually walk the whole chain without being
+// forced to branch or stall partway.
+//
+// Each enzyme also, where biologically real, accepts the bare aglycon a
+// tree spawns as (see TREE_ROOTS in glycanforest.js) - initiation is a
+// real delivery through this same table, not a free starting residue:
+// GnT-I/II also initiate N-glycosylation directly on Asn, GalNAc-T also
+// initiates mucin-type O-glycosylation on Ser, Man-T also initiates
+// O-mannosylation on Thr, and GalT also initiates collagen-type
+// O-glycosylation on Hyl (hydroxylysine).
 var SUBSTRATE_COMPATIBILITY = {
-  Gal: ['GlcNAc', 'GalNAc', 'Fuc', 'Glc'],
-  GalNAc: ['GlcNAc'],
-  GlcA: ['Gal', 'GalNAc', 'Man', 'GlcNAc'],
-  Man: ['GlcNAc', 'Man'],
-  Xyl: ['Gal', 'Man'],
-  Fuc: ['Gal', 'Man', 'Glc'],
+  Gal: ['GlcNAc', 'GalNAc', 'Fuc', 'Hyl'],
+  GalNAc: ['GlcNAc', 'Ser'],
+  GlcNAc: ['Man', 'Asn'],
+  Man: ['GlcNAc', 'Man', 'Thr'],
+  Fuc: ['GlcNAc'],
   NeuAc: ['Gal']
 };
 var accepts = (donor, identifier) => (SUBSTRATE_COMPATIBILITY[donor] || []).indexOf(identifier) >= 0;
@@ -851,6 +937,28 @@ var filter_depth = substrate => {
     }
   }
   return true;
+};
+
+// Picks randomly from `candidates`, weighted rather than uniform - used to
+// favour the current growing frontier over an earlier fork point without
+// making either outcome impossible (see `targetFor()`'s depth-squared
+// weighting below). `total <= 0` (including the empty-candidates case)
+// falls back to a plain uniform pick, matching what an empty array already
+// did before this existed (`candidates[0]` -> undefined).
+var weighted_pick = (candidates, weight) => {
+  var weights = candidates.map(weight);
+  var total = weights.reduce((a, b) => a + b, 0);
+  if (total <= 0) {
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+  var roll = Math.random() * total;
+  for (var i = 0; i < candidates.length; i++) {
+    roll -= weights[i];
+    if (roll < 0) {
+      return candidates[i];
+    }
+  }
+  return candidates[candidates.length - 1];
 };
 
 // A Golgi compartment. Holds up to `capacity` glycans at a time; every
@@ -949,7 +1057,22 @@ class Factory {
       };
     })).flat();
     var potential = [filter_substrate.bind(null, this.cargoType), filter_depth, res => res.r.children.length < 2, res => !res.t.active && !res.r.active].reduce((arr, func) => arr.filter(func), candidates);
-    return potential[Math.floor(Math.random() * potential.length)];
+    // Weighted toward depth, not uniform - a shallow fork point (e.g. the
+    // root) is still eligible here, but should rarely win over extending
+    // the tree's actual growing tip. Quadratic so the bias is strong when
+    // the depth gap is big (a stale root loses to a mature tip almost
+    // always), weak when it's small (a fork near the current tip stays a
+    // live risk).
+    var chosen = weighted_pick(potential, c => c.r.depth * c.r.depth);
+    // Live-measured: a large share of branch-creating deliveries happen
+    // when a fork point is the ONLY eligible substrate, so no amount of
+    // weighting-among-candidates can help - the enzyme has to be able to
+    // decline outright. Declining just means no delivery this round, the
+    // same as any other "no valid target" tick (see elfpack.js).
+    if (chosen && chosen.r.children.length === 1 && Math.random() >= FORK_ACCEPT_PROBABILITY) {
+      return undefined;
+    }
+    return chosen;
   }
 }
 /* harmony default export */ const factory = (Factory);
@@ -1077,6 +1200,12 @@ class SupplyTransport {
 ;// ./js/oligomerry.js
 function oligomerry_asyncGeneratorStep(n, t, e, r, o, a, c) { try { var i = n[a](c), u = i.value; } catch (n) { return void e(n); } i.done ? t(u) : Promise.resolve(u).then(r, o); }
 function oligomerry_asyncToGenerator(n) { return function () { var t = this, e = arguments; return new Promise(function (r, o) { var a = n.apply(t, e); function _next(n) { oligomerry_asyncGeneratorStep(a, r, o, _next, _throw, "next", n); } function _throw(n) { oligomerry_asyncGeneratorStep(a, r, o, _next, _throw, "throw", n); } _next(void 0); }); }; }
+function _slicedToArray(r, e) { return _arrayWithHoles(r) || _iterableToArrayLimit(r, e) || _unsupportedIterableToArray(r, e) || _nonIterableRest(); }
+function _nonIterableRest() { throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method."); }
+function _unsupportedIterableToArray(r, a) { if (r) { if ("string" == typeof r) return _arrayLikeToArray(r, a); var t = {}.toString.call(r).slice(8, -1); return "Object" === t && r.constructor && (t = r.constructor.name), "Map" === t || "Set" === t ? Array.from(r) : "Arguments" === t || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(t) ? _arrayLikeToArray(r, a) : void 0; } }
+function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length); for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e]; return n; }
+function _iterableToArrayLimit(r, l) { var t = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"]; if (null != t) { var e, n, i, u, a = [], f = !0, o = !1; try { if (i = (t = t.call(r)).next, 0 === l) { if (Object(t) !== t) return; f = !1; } else for (; !(f = (e = i.call(t)).done) && (a.push(e.value), a.length !== l); f = !0); } catch (r) { o = !0, n = r; } finally { try { if (!f && null != t.return && (u = t.return(), Object(u) !== u)) return; } finally { if (o) throw n; } } return a; } }
+function _arrayWithHoles(r) { if (Array.isArray(r)) return r; }
 ;
 
 
@@ -1090,7 +1219,10 @@ var TOTAL_ELF_POOL = 15;
 var MAX_PACK_POPULATION = 4;
 var NUTRIENT_BONUS = 2;
 
-// The Golgi stack: a tree moves through these in order. Each stage is a
+// The Golgi stack: a tree moves through these in order, matching real
+// N-glycan maturation - GnT-I/II add GlcNAc onto the mannose core, FUT8
+// core-fucosylates it (or GalNAc caps it instead, forming LacdiNAc), then
+// GalT/ST finish the antenna with Gal then NeuAc. Each stage is a
 // compartment (Factory) with its own residency odds and headcount -
 // NeuAc capping a glycan is the most "trans"/terminal step biologically,
 // so it sits last, after Gal has had a chance to create its substrate.
@@ -1100,17 +1232,17 @@ var PIPELINE_DEFS = [{
   capacity: 3,
   exitRate: 0.18
 }, {
-  cargo: 'GalNAc',
+  cargo: 'GlcNAc',
   population: 2,
   capacity: 3,
   exitRate: 0.16
 }, {
-  cargo: 'GlcA',
+  cargo: 'Fuc',
   population: 2,
   capacity: 3,
   exitRate: 0.14
 }, {
-  cargo: 'Xyl',
+  cargo: 'GalNAc',
   population: 3,
   capacity: 2,
   exitRate: 0.14
@@ -1126,12 +1258,33 @@ var PIPELINE_DEFS = [{
   exitRate: 0.10
 }];
 
+// The puzzle targets: a finished glycan is judged by whether its
+// terminal residues match one of these sequences, root-to-leaf. Suffix
+// match rather than a full-path match, since every tree starts from a
+// random root (see TREE_ROOTS in glycanforest.js) - only "does it end
+// the way we want" is meaningful, and it's all the sim's chemistry can
+// honestly claim anyway (addChild hardcodes link/anomer, so there's no
+// real linkage to match beyond residue order).
+//
+// Per SUBSTRATE_COMPATIBILITY in factory.js, Gal/GalNAc/Fuc all accept
+// GlcNAc as a substrate - these three genuinely compete for the same
+// upstream GlcNAc tip, so favouring one (via staffing/reorder/donor
+// choices) really does starve the others. Rounds introduce these one at
+// a time (see active_targets below) and require satisfying all
+// introduced targets at once, not swapping one for another.
+var TARGET_EPITOPES = [['Gal', 'NeuAc'],
+// sialylated LacNAc cap
+['GlcNAc', 'GalNAc'],
+// LacdiNAc cap
+['GlcNAc', 'Fuc'] // core fucosylation
+];
+
 // cis -> trans accent colour per stage, matching the golgi-stack gradient
 // in index.html, so each card visually belongs to its stretch of the stack.
 var STAGE_COLORS = ['#3fa9c9', '#55b299', '#6cba6c', '#8ebf55', '#b8b24a', '#e3a33c'];
 
 // Adjacent pairs of pipeline stages share one (double-height) cisterna -
-// Man+GalNAc, GlcA+Xyl, Gal+NeuAc - rather than each stage getting its
+// Man+GlcNAc, Fuc+GalNAc, Gal+NeuAc - rather than each stage getting its
 // own thin band. Each stage still keeps its own Factory/donor
 // pool/elf pack; only the visual compartment is shared.
 var CISTERNA_GROUP_SIZE = 2;
@@ -1146,25 +1299,187 @@ var hex_to_rgba = (hex, alpha) => {
 };
 var oligomerry_dpr = window.devicePixelRatio || 1;
 var CHARGE_ARC_RADIUS = 40 * oligomerry_dpr;
+
+// #forest is rendered WORLD_ZOOM times larger than the viewport -
+// offsetWidth/offsetHeight read this transform-invariant layout size
+// (the enlarged, pre-scale box), not the shrunk-down visual box
+// getBoundingClientRect() would return. The player's own camera (see
+// below) replaces what used to be a one-time static scale-to-fit.
 var size_canvases = () => {
-  var size = document.querySelector('#forest').getBoundingClientRect();
-  // Get the device pixel ratio, falling back to 1.
+  var forest_el = document.querySelector('#forest');
   var dpr = window.devicePixelRatio || 1;
-  // Get the size of the canvas in CSS pixels.
-  size.width = size.width * dpr;
-  size.height = size.height * dpr;
+  var w = forest_el.offsetWidth * dpr;
+  var h = forest_el.offsetHeight * dpr;
   for (var canvas of document.querySelectorAll('#forest canvas')) {
-    canvas.width = size.width;
-    canvas.height = size.height;
+    canvas.width = w;
+    canvas.height = h;
   }
   return {
-    w: size.width,
-    h: size.height
+    w,
+    h
   };
 };
+var forest_el = document.querySelector('#forest');
+forest_el.style.width = "".concat(WORLD_ZOOM * 100, "vw");
+forest_el.style.height = "".concat(WORLD_ZOOM * 100, "vh");
+
+// Interactive camera over the enlarged world: MIN_SCALE is "fully
+// zoomed out" (the whole canvas exactly fills the viewport, same as
+// Phase 5's old fixed transform); MAX_SCALE is native raster resolution
+// - zooming in further would just blur already-rasterised canvas
+// content, not reveal more detail.
+var MIN_SCALE = 1 / WORLD_ZOOM;
+var MAX_SCALE = 1;
+var ZOOM_SENSITIVITY = 0.0015;
+var camera = {
+  scale: MIN_SCALE,
+  x: 0,
+  y: 0
+};
+var clamp_camera = () => {
+  camera.scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, camera.scale));
+  var w = forest_el.offsetWidth * camera.scale;
+  var h = forest_el.offsetHeight * camera.scale;
+  camera.x = Math.min(0, Math.max(window.innerWidth - w, camera.x));
+  camera.y = Math.min(0, Math.max(window.innerHeight - h, camera.y));
+};
+var apply_camera = () => {
+  forest_el.style.transform = "translate(".concat(camera.x, "px,").concat(camera.y, "px) scale(").concat(camera.scale, ")");
+};
+
+// Zoom around a fixed screen point (cursor position, or pinch midpoint)
+// - keeps whatever world point is currently under that point in place,
+// rather than zooming toward the world's top-left corner.
+var zoom_at = (clientX, clientY, factor) => {
+  var wx = (clientX - camera.x) / camera.scale;
+  var wy = (clientY - camera.y) / camera.scale;
+  camera.scale *= factor;
+  camera.x = clientX - wx * camera.scale;
+  camera.y = clientY - wy * camera.scale;
+  clamp_camera();
+  apply_camera();
+};
+clamp_camera();
+apply_camera();
+
+// Trackpad pinch is delivered as a wheel event with ctrlKey set (true
+// across Chrome/Firefox/Safari, regardless of whether a physical Ctrl
+// key is actually held) - alt/option+scroll is the explicit desktop
+// mouse-wheel equivalent. preventDefault() so the browser's own native
+// pinch-zoom/scroll doesn't also fire alongside this one.
+forest_el.addEventListener('wheel', e => {
+  if (!(e.ctrlKey || e.altKey)) {
+    return;
+  }
+  e.preventDefault();
+  zoom_at(e.clientX, e.clientY, Math.exp(-e.deltaY * ZOOM_SENSITIVITY));
+}, {
+  passive: false
+});
+
+// alt/option+drag pans - mousemove/mouseup listen on window rather than
+// forest_el so the drag keeps tracking even if the cursor leaves it.
+forest_el.addEventListener('mousedown', e => {
+  if (!e.altKey) {
+    return;
+  }
+  e.preventDefault();
+  var last = {
+    x: e.clientX,
+    y: e.clientY
+  };
+  var on_move = e => {
+    camera.x += e.clientX - last.x;
+    camera.y += e.clientY - last.y;
+    last = {
+      x: e.clientX,
+      y: e.clientY
+    };
+    clamp_camera();
+    apply_camera();
+  };
+  var on_up = () => {
+    window.removeEventListener('mousemove', on_move);
+    window.removeEventListener('mouseup', on_up);
+  };
+  window.addEventListener('mousemove', on_move);
+  window.addEventListener('mouseup', on_up);
+});
+
+// Touch: one finger pans (no alt key available on touch devices, so
+// this is the only way to pan there); two fingers pinch-zoom and pan
+// together, tracked as the distance/midpoint delta since the last move.
+var touch_point = touches => ({
+  x: (touches[0].clientX + touches[1].clientX) / 2,
+  y: (touches[0].clientY + touches[1].clientY) / 2
+});
+var touch_distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+var lastTouch = null;
+forest_el.addEventListener('touchstart', e => {
+  e.preventDefault();
+  lastTouch = e.touches.length === 2 ? {
+    mid: touch_point(e.touches),
+    dist: touch_distance(e.touches)
+  } : {
+    mid: {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY
+    },
+    dist: null
+  };
+}, {
+  passive: false
+});
+forest_el.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!lastTouch) {
+    return;
+  }
+  if (e.touches.length === 2) {
+    var mid = touch_point(e.touches);
+    var dist = touch_distance(e.touches);
+    if (lastTouch.dist) {
+      zoom_at(mid.x, mid.y, dist / lastTouch.dist);
+    }
+    camera.x += mid.x - lastTouch.mid.x;
+    camera.y += mid.y - lastTouch.mid.y;
+    clamp_camera();
+    apply_camera();
+    lastTouch = {
+      mid,
+      dist
+    };
+  } else if (e.touches.length === 1) {
+    var point = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY
+    };
+    camera.x += point.x - lastTouch.mid.x;
+    camera.y += point.y - lastTouch.mid.y;
+    clamp_camera();
+    apply_camera();
+    lastTouch = {
+      mid: point,
+      dist: null
+    };
+  }
+}, {
+  passive: false
+});
+forest_el.addEventListener('touchend', () => {
+  lastTouch = null;
+});
+forest_el.addEventListener('touchcancel', () => {
+  lastTouch = null;
+});
 var canvas_size = size_canvases();
 var forest = new glycanforest(document.querySelector('#tree_canvas'), CISTERNA_COUNT);
 forest.margin = 1.5 * ELF_PACK_WIDTH;
+// CISTERNA_COUNT (3) is the visual grouping, not the real pipeline stage
+// count (6) - using it for the growing-tree cap too would throttle the
+// whole pipeline to half its intended concurrency purely as a side effect
+// of merging bands for layout. Restore the pre-merge ceiling explicitly.
+forest.maxGrowing = PIPELINE_DEFS.length * MAX_GROWING_PER_STAGE;
 forest.resize();
 var donorPool = new donorpool(PIPELINE_DEFS.map(def => def.cargo));
 var costLedger = new costledger();
@@ -1182,26 +1497,167 @@ var factories = PIPELINE_DEFS.map(def => new factory(def.cargo, {
   capacity: def.capacity,
   exitRate: def.exitRate
 }));
-factories.forEach((factory, i) => {
-  var next = factories[i + 1];
-  factory.onRelease = next ? tree => {
-    next.admit(tree);
-    forest.setTreeStage(tree, group_of(i + 1));
-  } : tree => tree.notifyPipelineDone();
-});
+
+// `factories`/`packs`/`supplyTransports` keep their fixed, original
+// identity forever - a pack is permanently its one enzyme's workforce, it
+// never needs to move. `stageOrder` is the mutable, player-reorderable
+// arrangement of those same Factory objects - position in this array,
+// not index in `factories`, is "where in the cis->trans sequence this
+// enzyme currently sits."
+var stageOrder = factories.slice();
+var position_of = factory => stageOrder.indexOf(factory);
+
+// Tally of how every glycan that's ever finished the pipeline turned out -
+// a lifetime record, kept for its own sake even though the HUD itself
+// (see roundOutcomes below) only ever looks at the current round's
+// batch - a cumulative total dilutes any single decision into
+// meaninglessness as a session runs long, which is exactly what rounds
+// fix for the player-facing score.
+var scorecard = {
+  onTarget: 0,
+  offTarget: 0,
+  branched: 0,
+  degenerate: 0
+};
+
+// Rounds: judge a fixed batch of ROUND_LENGTH finished trees against a
+// threshold, then start a fresh batch - gives a short, responsive score
+// (a handful of trees, not a lifetime total) and a real goal/progression
+// structure (pass or try again, bar raised each round) in one number.
+// Never a hard wall: a failed round just repeats at the same threshold.
+var ROUND_LENGTH = 20;
+var ROUND_BASE_TARGET = 0.05;
+var ROUND_TARGET_STEP = 0.03;
+var ROUND_TARGET_CAP = 0.4;
+var round_target = round => Math.min(ROUND_BASE_TARGET + (round - 1) * ROUND_TARGET_STEP, ROUND_TARGET_CAP);
+
+// Target i becomes active starting at round (i+1) - round 1 is just
+// TARGET_EPITOPES[0], round 2 adds [1] too, round 3+ has all three (the
+// list never grows past what's defined). Each active target's own
+// threshold ramps on round_target's usual clock, but counted from when
+// *that* target was introduced - round_target(round - i) - so a freshly
+// -added target starts at the easy base rate while earlier ones keep
+// getting harder. That's the "fulfill the previous target(s) plus the
+// current one" behaviour: passing a round needs every active target's
+// own bar cleared at once.
+var active_targets = round => TARGET_EPITOPES.slice(0, Math.min(round, TARGET_EPITOPES.length));
+var target_threshold = (targetIndex, round) => round_target(round - targetIndex);
+var round = 1;
+var roundOutcomes = [];
+var roundBanner = document.getElementById('round-banner');
+var roundBannerTimeout;
+var announce_round = (passed, targetResults) => {
+  clearTimeout(roundBannerTimeout);
+  var detail = targetResults.map(t => "".concat(t.target.join('>'), " ").concat(Math.round(t.rate * 100), "%/").concat(Math.round(t.threshold * 100), "%")).join(', ');
+  roundBanner.textContent = passed ? "Round ".concat(round, " passed! (").concat(detail, ") - onto round ").concat(round + 1) : "Round ".concat(round, ": (").concat(detail, ") - try again");
+  roundBanner.classList.remove('pass', 'fail');
+  roundBanner.classList.add(passed ? 'pass' : 'fail', 'show');
+  roundBannerTimeout = setTimeout(() => roundBanner.classList.remove('show'), 4500);
+};
+var recordRoundOutcome = result => {
+  scorecard[result.classification]++;
+  roundOutcomes.push(result);
+  if (roundOutcomes.length >= ROUND_LENGTH) {
+    var targetResults = active_targets(round).map((target, i) => {
+      var matched = roundOutcomes.filter(o => o.targetIndex === i).length;
+      var rate = matched / roundOutcomes.length;
+      var threshold = target_threshold(i, round);
+      return {
+        target,
+        rate,
+        threshold,
+        passed: rate >= threshold
+      };
+    });
+    var passed = targetResults.every(t => t.passed);
+    announce_round(passed, targetResults);
+    if (passed) {
+      round++;
+    }
+    roundOutcomes = [];
+    update_hud();
+  }
+};
+var classify = tree => {
+  if ([...tree.sugar.composition()].length >= HARD_RESIDUE_CAP) {
+    return {
+      classification: 'degenerate'
+    };
+  }
+  var paths = tree.sugar.paths().map(p => [...p].reverse().map(r => r.identifier));
+  if (paths.length > 1) {
+    return {
+      classification: 'branched'
+    };
+  }
+  for (var i = 0; i < TARGET_EPITOPES.length; i++) {
+    var target = TARGET_EPITOPES[i];
+    var suffix = paths[0].slice(-target.length).join('>');
+    if (suffix === target.join('>')) {
+      return {
+        classification: 'onTarget',
+        targetIndex: i
+      };
+    }
+  }
+  return {
+    classification: 'offTarget'
+  };
+};
+
+// Re-derives the hand-off chain from the current `stageOrder` - called at
+// startup and again after every reorder, so "next factory" always means
+// "whoever currently sits one position later," not a fixed array slot.
+var rewire = () => {
+  stageOrder.forEach((factory, i) => {
+    var next = stageOrder[i + 1];
+    factory.onRelease = next ? tree => {
+      next.admit(tree);
+      forest.setTreeStage(tree, group_of(i + 1));
+    } : tree => {
+      var result = classify(tree);
+      tree.classification = result.classification;
+      recordRoundOutcome(result);
+      tree.notifyPipelineDone();
+    };
+  });
+};
+rewire();
 
 // A tree's root chemistry decides where it enters the stack, rather
 // than every root squatting in Man's capacity regardless of whether Man
-// can do anything with it - first stage (in cis->trans order) whose
-// enzyme actually accepts this root, falling back to the first stage.
+// can do anything with it - first stage, in the *current* cis->trans
+// order, whose enzyme actually accepts this root, falling back to the
+// first position.
 var entry_stage_for = identifier => {
-  var idx = factories.findIndex(factory => accepts(factory.cargoType, identifier));
-  return idx >= 0 ? idx : 0;
+  var factory = stageOrder.find(factory => accepts(factory.cargoType, identifier));
+  return factory ? position_of(factory) : 0;
 };
 forest.onTreeCreated = tree => {
   var stage = entry_stage_for(tree.sugar.root.identifier);
-  factories[stage].admit(tree);
+  stageOrder[stage].admit(tree);
   forest.setTreeStage(tree, group_of(stage));
+};
+
+// Swaps two adjacent positions - always valid, nothing chemically
+// requires a particular order, that's the whole point of the mechanic.
+var swap_positions = (posA, posB) => {
+  var _ref = [stageOrder[posB], stageOrder[posA]];
+  stageOrder[posA] = _ref[0];
+  stageOrder[posB] = _ref[1];
+  rewire();
+  // Trees already sitting in either factory need their on-screen band
+  // updated immediately, not just on their next hand-off - setTreeStage
+  // already glides (rather than snaps) for an already-placed tree, so
+  // this reuses the existing hand-off animation for free.
+  [[stageOrder[posA], posA], [stageOrder[posB], posB]].forEach(_ref2 => {
+    var _ref3 = _slicedToArray(_ref2, 2),
+      factory = _ref3[0],
+      newPos = _ref3[1];
+    [...factory.residents, ...factory.waiting].forEach(tree => forest.setTreeStage(tree, group_of(newPos)));
+  });
+  set_positions();
+  build_hud();
 };
 forest.startGrowing();
 setInterval(() => {
@@ -1259,16 +1715,18 @@ var set_bar = (bar_el, fraction) => {
 };
 var build_hud = () => {
   hud.innerHTML = '';
-  factories.forEach((factory, i) => {
+  stageOrder.forEach((factory, i) => {
     var card = document.createElement('div');
     card.className = 'factory-card';
     card.style.borderTopColor = STAGE_COLORS[i];
     var dots = Array.from({
       length: factory.capacity
     }, () => '<span class="dot"></span>').join('');
-    card.innerHTML = "\n      <div class=\"factory-name\"><span class=\"factory-icon\" data-role=\"icon\"></span>".concat(factory.cargoType, "</div>\n      <div class=\"factory-dots\" data-role=\"dots\">").concat(dots, "</div>\n      <div class=\"factory-waiting\" data-role=\"waiting\"></div>\n      <div class=\"bar\"><div class=\"bar-fill\" data-role=\"donor-fill\"></div></div>\n      <div class=\"factory-elves\">\n        <button type=\"button\" data-action=\"dec\">-</button>\n        <span data-role=\"population\"></span>\n        <button type=\"button\" data-action=\"inc\">+</button>\n      </div>\n    ");
+    card.innerHTML = "\n      <div class=\"factory-name\"><span class=\"factory-icon\" data-role=\"icon\"></span>".concat(factory.cargoType, "</div>\n      <div class=\"factory-dots\" data-role=\"dots\">").concat(dots, "</div>\n      <div class=\"factory-waiting\" data-role=\"waiting\"></div>\n      <div class=\"bar\"><div class=\"bar-fill\" data-role=\"donor-fill\"></div></div>\n      <div class=\"factory-elves\">\n        <button type=\"button\" data-action=\"dec\">-</button>\n        <span data-role=\"population\"></span>\n        <button type=\"button\" data-action=\"inc\">+</button>\n      </div>\n      <div class=\"factory-elves\" data-role=\"reorder\">\n        <button type=\"button\" data-action=\"move-earlier\">&#9664;</button>\n        <button type=\"button\" data-action=\"move-later\">&#9654;</button>\n      </div>\n    ");
     card.querySelector('[data-action="dec"]').addEventListener('click', () => adjust_population(factory, -1));
     card.querySelector('[data-action="inc"]').addEventListener('click', () => adjust_population(factory, 1));
+    card.querySelector('[data-action="move-earlier"]').addEventListener('click', () => swap_positions(i, i - 1));
+    card.querySelector('[data-action="move-later"]').addEventListener('click', () => swap_positions(i, i + 1));
     hud.appendChild(card);
     get_cargo_icon(factory.cargoType).then(icon => {
       card.querySelector('[data-role="icon"]').appendChild(icon);
@@ -1278,10 +1736,14 @@ var build_hud = () => {
   cost_card.className = 'factory-card cost-card';
   cost_card.innerHTML = "\n    <div class=\"factory-name\">Cell upkeep</div>\n    <div class=\"bar\"><div class=\"bar-fill\" data-role=\"cost-fill\"></div></div>\n    <div data-role=\"pool\"></div>\n  ";
   hud.appendChild(cost_card);
+  var score_card = document.createElement('div');
+  score_card.className = 'factory-card cost-card';
+  score_card.innerHTML = "\n    <div class=\"factory-name\" data-role=\"round-title\"></div>\n    <div class=\"bar\"><div class=\"bar-fill\" data-role=\"yield-fill\"></div></div>\n    <div data-role=\"yield-count\"></div>\n    <div data-role=\"yield-targets\"></div>\n    <div class=\"factory-waiting\" data-role=\"yield-breakdown\"></div>\n  ";
+  hud.appendChild(score_card);
   update_hud();
 };
 var update_hud = () => {
-  factories.forEach((factory, i) => {
+  stageOrder.forEach((factory, i) => {
     var card = hud.children[i];
     if (!card) {
       return;
@@ -1293,6 +1755,8 @@ var update_hud = () => {
     card.querySelector('[data-role="population"]').textContent = factory.pack.population;
     card.querySelector('[data-action="dec"]').disabled = factory.pack.population <= 1;
     card.querySelector('[data-action="inc"]').disabled = factory.pack.population >= MAX_PACK_POPULATION || elf_pool_remaining() <= 0;
+    card.querySelector('[data-action="move-earlier"]').disabled = i <= 0;
+    card.querySelector('[data-action="move-later"]').disabled = i >= stageOrder.length - 1;
   });
   var cost_card = hud.children[factories.length];
   if (!cost_card) {
@@ -1300,6 +1764,25 @@ var update_hud = () => {
   }
   set_bar(cost_card.querySelector('[data-role="cost-fill"]'), 1 - costLedger.spent / costLedger.allowance);
   cost_card.querySelector('[data-role="pool"]').textContent = "".concat(elf_pool_remaining(), " elves free") + (costLedger.overBudget ? ' - over budget!' : '');
+  var score_card = hud.children[factories.length + 1];
+  if (!score_card) {
+    return;
+  }
+  var total = roundOutcomes.length;
+  var onTarget = roundOutcomes.filter(o => o.classification === 'onTarget').length;
+  var offTarget = roundOutcomes.filter(o => o.classification === 'offTarget').length;
+  var branched = roundOutcomes.filter(o => o.classification === 'branched').length;
+  var degenerate = roundOutcomes.filter(o => o.classification === 'degenerate').length;
+  score_card.querySelector('[data-role="round-title"]').textContent = "Round ".concat(round);
+  set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? onTarget / total : 0);
+  score_card.querySelector('[data-role="yield-count"]').textContent = "".concat(onTarget, "/").concat(total, " on target (of ").concat(ROUND_LENGTH, ")");
+  score_card.querySelector('[data-role="yield-targets"]').innerHTML = active_targets(round).map((target, i) => {
+    var matched = roundOutcomes.filter(o => o.targetIndex === i).length;
+    var threshold = target_threshold(i, round);
+    var ok = total > 0 && matched / total >= threshold;
+    return "<div class=\"yield-target ".concat(ok ? 'ok' : 'fail', "\">").concat(target.join('>'), " ").concat(matched, "/").concat(total, " (&ge;").concat(Math.round(threshold * 100), "%)</div>");
+  }).join('');
+  score_card.querySelector('[data-role="yield-breakdown"]').textContent = "".concat(offTarget, " off \xB7 ").concat(branched, " branched \xB7 ").concat(degenerate, " degenerate");
 };
 
 // Each cisterna is a full-width horizontal band shared by a couple of
@@ -1319,6 +1802,7 @@ var packs = PIPELINE_DEFS.map((def, i) => {
   return pack;
 });
 build_hud();
+document.getElementById('target-epitope').textContent = "targets: ".concat(TARGET_EPITOPES.map(t => t.join('>')).join(' · '));
 
 // Tone.js (~100KB) and tinsel-glycan.js's music module are only ever
 // fetched here, on first play - never from the page's main bundle.
@@ -1345,11 +1829,17 @@ document.getElementById('play-music').addEventListener('click', /*#__PURE__*/oli
 var set_positions = () => {
   var canvas_size = size_canvases();
   forest.resize();
-  packs.forEach((pack, i) => position_pack(pack, i, canvas_size));
+  factories.forEach(factory => position_pack(factory.pack, position_of(factory), canvas_size));
 };
 set_positions();
 window.addEventListener("orientationchange", function () {
   setTimeout(() => {
+    camera = {
+      scale: MIN_SCALE,
+      x: 0,
+      y: 0
+    };
+    apply_camera();
     set_positions();
   }, 100);
 }, false);
@@ -1364,7 +1854,7 @@ setInterval(() => {
         elf.render();
       }
     }
-    supplyTransports.forEach((transport, i) => draw_charge_arc(ctx, transport, STAGE_COLORS[i]));
+    supplyTransports.forEach((transport, i) => draw_charge_arc(ctx, transport, STAGE_COLORS[position_of(factories[i])]));
   });
 }, 100);
 
