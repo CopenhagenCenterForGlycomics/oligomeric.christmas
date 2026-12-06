@@ -1,5 +1,5 @@
 import DeliveryElf from './deliveryelf';
-import GlycanForest, { MAX_GROWING_PER_STAGE, ZOOM } from './glycanforest';
+import GlycanForest, { MAX_GROWING_PER_STAGE, WORLD_ZOOM } from './glycanforest';
 import ElfPack from './elfpack';
 import { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon } from './elfpack';
 import Factory, { accepts, HARD_RESIDUE_CAP } from './factory';
@@ -74,11 +74,11 @@ const hex_to_rgba = (hex,alpha) => {
 const dpr = window.devicePixelRatio || 1;
 const CHARGE_ARC_RADIUS = 40 * dpr;
 
-// #forest is rendered ZOOM times larger than the viewport, then visually
-// scaled back down by a CSS transform (set once, below) so it still
-// exactly fills the viewport - offsetWidth/offsetHeight read the
-// transform-invariant layout size (the enlarged, pre-scale box), not the
-// shrunk-down visual box getBoundingClientRect() would return.
+// #forest is rendered WORLD_ZOOM times larger than the viewport -
+// offsetWidth/offsetHeight read this transform-invariant layout size
+// (the enlarged, pre-scale box), not the shrunk-down visual box
+// getBoundingClientRect() would return. The player's own camera (see
+// below) replaces what used to be a one-time static scale-to-fit.
 const size_canvases = () => {
   let forest_el = document.querySelector('#forest');
   let dpr = window.devicePixelRatio || 1;
@@ -94,9 +94,130 @@ const size_canvases = () => {
 };
 
 let forest_el = document.querySelector('#forest');
-forest_el.style.width = `${ZOOM*100}vw`;
-forest_el.style.height = `${ZOOM*100}vh`;
-forest_el.style.transform = `scale(${1/ZOOM})`;
+forest_el.style.width = `${WORLD_ZOOM*100}vw`;
+forest_el.style.height = `${WORLD_ZOOM*100}vh`;
+
+// Interactive camera over the enlarged world: MIN_SCALE is "fully
+// zoomed out" (the whole canvas exactly fills the viewport, same as
+// Phase 5's old fixed transform); MAX_SCALE is native raster resolution
+// - zooming in further would just blur already-rasterised canvas
+// content, not reveal more detail.
+const MIN_SCALE = 1/WORLD_ZOOM;
+const MAX_SCALE = 1;
+const ZOOM_SENSITIVITY = 0.0015;
+
+let camera = { scale: MIN_SCALE, x: 0, y: 0 };
+
+const clamp_camera = () => {
+  camera.scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, camera.scale));
+  let w = forest_el.offsetWidth * camera.scale;
+  let h = forest_el.offsetHeight * camera.scale;
+  camera.x = Math.min(0, Math.max(window.innerWidth - w, camera.x));
+  camera.y = Math.min(0, Math.max(window.innerHeight - h, camera.y));
+};
+
+const apply_camera = () => {
+  forest_el.style.transform = `translate(${camera.x}px,${camera.y}px) scale(${camera.scale})`;
+};
+
+// Zoom around a fixed screen point (cursor position, or pinch midpoint)
+// - keeps whatever world point is currently under that point in place,
+// rather than zooming toward the world's top-left corner.
+const zoom_at = (clientX,clientY,factor) => {
+  let wx = (clientX - camera.x) / camera.scale;
+  let wy = (clientY - camera.y) / camera.scale;
+  camera.scale *= factor;
+  camera.x = clientX - wx*camera.scale;
+  camera.y = clientY - wy*camera.scale;
+  clamp_camera();
+  apply_camera();
+};
+
+clamp_camera();
+apply_camera();
+
+// Trackpad pinch is delivered as a wheel event with ctrlKey set (true
+// across Chrome/Firefox/Safari, regardless of whether a physical Ctrl
+// key is actually held) - alt/option+scroll is the explicit desktop
+// mouse-wheel equivalent. preventDefault() so the browser's own native
+// pinch-zoom/scroll doesn't also fire alongside this one.
+forest_el.addEventListener('wheel', (e) => {
+  if ( ! (e.ctrlKey || e.altKey)) {
+    return;
+  }
+  e.preventDefault();
+  zoom_at(e.clientX,e.clientY, Math.exp(-e.deltaY*ZOOM_SENSITIVITY));
+}, {passive: false});
+
+// alt/option+drag pans - mousemove/mouseup listen on window rather than
+// forest_el so the drag keeps tracking even if the cursor leaves it.
+forest_el.addEventListener('mousedown', (e) => {
+  if ( ! e.altKey) {
+    return;
+  }
+  e.preventDefault();
+  let last = { x: e.clientX, y: e.clientY };
+  const on_move = (e) => {
+    camera.x += e.clientX - last.x;
+    camera.y += e.clientY - last.y;
+    last = { x: e.clientX, y: e.clientY };
+    clamp_camera();
+    apply_camera();
+  };
+  const on_up = () => {
+    window.removeEventListener('mousemove',on_move);
+    window.removeEventListener('mouseup',on_up);
+  };
+  window.addEventListener('mousemove',on_move);
+  window.addEventListener('mouseup',on_up);
+});
+
+// Touch: one finger pans (no alt key available on touch devices, so
+// this is the only way to pan there); two fingers pinch-zoom and pan
+// together, tracked as the distance/midpoint delta since the last move.
+const touch_point = (touches) => ({
+  x: (touches[0].clientX + touches[1].clientX) / 2,
+  y: (touches[0].clientY + touches[1].clientY) / 2,
+});
+const touch_distance = (touches) => Math.hypot(
+  touches[0].clientX - touches[1].clientX,
+  touches[0].clientY - touches[1].clientY
+);
+
+let lastTouch = null;
+forest_el.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  lastTouch = e.touches.length === 2
+    ? { mid: touch_point(e.touches), dist: touch_distance(e.touches) }
+    : { mid: { x: e.touches[0].clientX, y: e.touches[0].clientY }, dist: null };
+}, {passive: false});
+forest_el.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  if ( ! lastTouch) {
+    return;
+  }
+  if (e.touches.length === 2) {
+    let mid = touch_point(e.touches);
+    let dist = touch_distance(e.touches);
+    if (lastTouch.dist) {
+      zoom_at(mid.x,mid.y, dist/lastTouch.dist);
+    }
+    camera.x += mid.x - lastTouch.mid.x;
+    camera.y += mid.y - lastTouch.mid.y;
+    clamp_camera();
+    apply_camera();
+    lastTouch = { mid, dist };
+  } else if (e.touches.length === 1) {
+    let point = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    camera.x += point.x - lastTouch.mid.x;
+    camera.y += point.y - lastTouch.mid.y;
+    clamp_camera();
+    apply_camera();
+    lastTouch = { mid: point, dist: null };
+  }
+}, {passive: false});
+forest_el.addEventListener('touchend', () => { lastTouch = null; });
+forest_el.addEventListener('touchcancel', () => { lastTouch = null; });
 
 let canvas_size = size_canvases();
 
@@ -480,6 +601,8 @@ set_positions();
 
 window.addEventListener("orientationchange", function() {
   setTimeout( () => {
+    camera = { scale: MIN_SCALE, x: 0, y: 0 };
+    apply_camera();
     set_positions();
   },100);
 }, false);
