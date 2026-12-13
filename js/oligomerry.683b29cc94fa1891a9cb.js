@@ -13,7 +13,7 @@ function asyncGeneratorStep(n, t, e, r, o, a, c) { try { var i = n[a](c), u = i.
 function _asyncToGenerator(n) { return function () { var t = this, e = arguments; return new Promise(function (r, o) { var a = n.apply(t, e); function _next(n) { asyncGeneratorStep(a, r, o, _next, _throw, "next", n); } function _throw(n) { asyncGeneratorStep(a, r, o, _next, _throw, "throw", n); } _next(void 0); }); }; }
 var MAP_URL = 'images/tilemap_elf.png';
 var dpr = window.devicePixelRatio || 1;
-var OUTPUT_SIZE = dpr > 1 ? 48 * dpr : 64 * dpr;
+var OUTPUT_SIZE = dpr > 1 ? 72 * dpr : 96 * dpr;
 var INPUT_SIZE = 128;
 var ROTATE_DELTA = 30;
 var init_map = /*#__PURE__*/function () {
@@ -236,7 +236,15 @@ var main = __webpack_require__(724);
 // EXTERNAL MODULE: ./node_modules/legra-glycan.js/js/main.js + 2 modules
 var js_main = __webpack_require__(312);
 ;// ./js/glycantree.js
-
+function _slicedToArray(r, e) { return _arrayWithHoles(r) || _iterableToArrayLimit(r, e) || _unsupportedIterableToArray(r, e) || _nonIterableRest(); }
+function _nonIterableRest() { throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method."); }
+function _unsupportedIterableToArray(r, a) { if (r) { if ("string" == typeof r) return _arrayLikeToArray(r, a); var t = {}.toString.call(r).slice(8, -1); return "Object" === t && r.constructor && (t = r.constructor.name), "Map" === t || "Set" === t ? Array.from(r) : "Arguments" === t || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(t) ? _arrayLikeToArray(r, a) : void 0; } }
+function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length); for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e]; return n; }
+function _iterableToArrayLimit(r, l) { var t = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"]; if (null != t) { var e, n, i, u, a = [], f = !0, o = !1; try { if (i = (t = t.call(r)).next, 0 === l) { if (Object(t) !== t) return; f = !1; } else for (; !(f = (e = i.call(t)).done) && (a.push(e.value), a.length !== l); f = !0); } catch (r) { o = !0, n = r; } finally { try { if (!f && null != t.return && (u = t.return(), Object(u) !== u)) return; } finally { if (o) throw n; } } return a; } }
+function _arrayWithHoles(r) { if (Array.isArray(r)) return r; }
+function glycantree_asyncGeneratorStep(n, t, e, r, o, a, c) { try { var i = n[a](c), u = i.value; } catch (n) { return void e(n); } i.done ? t(u) : Promise.resolve(u).then(r, o); }
+function glycantree_asyncToGenerator(n) { return function () { var t = this, e = arguments; return new Promise(function (r, o) { var a = n.apply(t, e); function _next(n) { glycantree_asyncGeneratorStep(a, r, o, _next, _throw, "next", n); } function _throw(n) { glycantree_asyncGeneratorStep(a, r, o, _next, _throw, "throw", n); } _next(void 0); }); }; }
+;
 
 var Iupac = main.CondensedIupac.IO;
 class IupacSugar extends Iupac(main.Sugar) {}
@@ -256,23 +264,68 @@ class PaintWatcher extends js_main.LegraCanvasRenderer {
     }
   }
 }
-var renderSugar = seq => {
+
+// A residue's icon is an SVG symbol drawn via an Image that may still be
+// loading the first time its monosaccharide type is ever rendered (see
+// legra-glycan.js's LegraCanvasRenderer.paint(), which itself awaits the
+// icon/font loads before compositing onto the canvas) - onpaint firing
+// only means *that* synchronous pass finished, not that the icon(s) it
+// kicked off have actually drawn yet. Poll briefly for real (non-fully-
+// transparent) pixel content rather than trusting a single fixed delay,
+// which loses that race on a never-before-seen residue type.
+var PAINT_POLL_ATTEMPTS = 20;
+var PAINT_POLL_DELAY_MS = 50;
+var has_content = canvas => {
+  if (canvas.width === 0 || canvas.height === 0) {
+    return false;
+  }
+  var data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  for (var i = 3; i < data.length; i += 4) {
+    if (data[i] > 0) {
+      return true;
+    }
+  }
+  return false;
+};
+var wait_for_content = /*#__PURE__*/function () {
+  var _ref = glycantree_asyncToGenerator(function* (canvas) {
+    for (var attempt = 0; attempt < PAINT_POLL_ATTEMPTS && !has_content(canvas); attempt++) {
+      yield new Promise(resolve => setTimeout(resolve, PAINT_POLL_DELAY_MS));
+    }
+  });
+  return function wait_for_content(_x) {
+    return _ref.apply(this, arguments);
+  };
+}();
+
+// Builds `seq` (a root monosaccharide, or a full root-to-leaf chain of
+// residues like a target epitope's) into a sugar, paints it, and crops
+// the result down to a small icon once real content has actually landed.
+var render_icon = (build_sugar, crop) => {
   var res = document.createElement('canvas');
   res.setAttribute('width', '32px');
   res.setAttribute('height', '32px');
   var res_canv = document.createElement('canvas');
   var sugar = new IupacSugar();
-  sugar.sequence = seq;
+  build_sugar(sugar);
   var renderer = new PaintWatcher(res, PackedLayout);
   var result = renderer.ready.then(() => {
     return new Promise(resolve => {
       renderer.onpaint = () => {
-        setTimeout(() => {
-          res_canv.width = 32;
-          res_canv.height = 32;
-          res_canv.getContext('2d').drawImage(res, 50, 50, 100, 100, 0, 0, 32, 32);
+        wait_for_content(res).then(() => {
+          var _crop = crop(res),
+            _crop2 = _slicedToArray(_crop, 6),
+            sx = _crop2[0],
+            sy = _crop2[1],
+            sw = _crop2[2],
+            sh = _crop2[3],
+            dw = _crop2[4],
+            dh = _crop2[5];
+          res_canv.width = dw;
+          res_canv.height = dh;
+          res_canv.getContext('2d').drawImage(res, sx, sy, sw, sh, 0, 0, dw, dh);
           resolve(res_canv);
-        }, 0);
+        });
       };
     });
   });
@@ -280,6 +333,31 @@ var renderSugar = seq => {
   renderer.refresh();
   return result;
 };
+
+// A single monosaccharide (e.g. a cargo icon) - crops the middle 100x100
+// of the rendered residue down to a 32x32 icon.
+var renderSugar = seq => render_icon(sugar => {
+  sugar.sequence = seq;
+}, () => [50, 50, 100, 100, 32, 32]);
+
+// A short root-to-leaf chain of residues (e.g. a target epitope like
+// ['Gal','NeuAc']), rendered as one small glycan drawing the same way a
+// single cargo icon is - the rest of the chain is built onto the root via
+// addChild before painting, instead of a lone monosaccharide. Taller than
+// a single residue, so it crops the full rendered width and a 150%-tall
+// slice down to a 32x48 icon.
+var renderEpitope = residues => render_icon(sugar => {
+  sugar.sequence = residues[0];
+  var mono_clazz = sugar.constructor.Monosaccharide;
+  var parent = sugar.root;
+  for (var i = 1; i < residues.length; i++) {
+    var mono = new mono_clazz(residues[i]);
+    mono.anomer = 'u';
+    mono.parent_linkage = 1;
+    parent.addChild(3, mono);
+    parent = mono;
+  }
+}, res => [0, 0, res.width, res.height, 32, 48]);
 
 // Properties x & y
 
@@ -743,6 +821,31 @@ get_cargo_icon('GalNAc');
 get_cargo_icon('Fuc');
 get_cargo_icon('GlcNAc');
 get_cargo_icon('NeuAc');
+var epitope_map = new Map();
+
+// Epitope icons, unlike a single cargo icon, can be on screen in more
+// than one HUD slot at once (the header's full target list, plus each
+// active round's own progress row) - a DOM canvas can only live in one
+// place, so this hands back a fresh blit of the one rendered drawing
+// rather than the cached canvas itself, keeping the (relatively
+// expensive) layout/paint work a one-off per distinct epitope.
+var get_epitope_icon = /*#__PURE__*/function () {
+  var _ref2 = elfpack_asyncToGenerator(function* (residues) {
+    var key = residues.join('>');
+    if (!epitope_map.has(key)) {
+      epitope_map.set(key, renderEpitope(residues));
+    }
+    var source = yield epitope_map.get(key);
+    var copy = document.createElement('canvas');
+    copy.width = source.width;
+    copy.height = source.height;
+    copy.getContext('2d').drawImage(source, 0, 0);
+    return copy;
+  });
+  return function get_epitope_icon(_x2) {
+    return _ref2.apply(this, arguments);
+  };
+}();
 
 // Workers idle at the two ends of their cisterna, not clustered in the
 // middle where the cargo actually sits - half the pack stacked at the
@@ -773,7 +876,7 @@ var update_pack_position = pack => {
 // cisterna by the time the elf lands, the delivery is wasted - the
 // donor was already spent and the elf comes home empty-handed.
 var make_delivery = /*#__PURE__*/function () {
-  var _ref2 = elfpack_asyncToGenerator(function* (elf, cargo, target, factory) {
+  var _ref3 = elfpack_asyncToGenerator(function* (elf, cargo, target, factory) {
     // Exposed so DeliveryElf.render() can show, live, whether this
     // delivery is still on track (target.t.currentFactory === factory)
     // or already doomed - the label colour is just that check read back.
@@ -794,8 +897,8 @@ var make_delivery = /*#__PURE__*/function () {
     target.t.active = true;
     elf.deliverCargoAndReturn(target.t.x, target.t.y - 0.5 * target.t.canvas.height);
   });
-  return function make_delivery(_x2, _x3, _x4, _x5) {
-    return _ref2.apply(this, arguments);
+  return function make_delivery(_x3, _x4, _x5, _x6) {
+    return _ref3.apply(this, arguments);
   };
 }();
 class ElfPack {
@@ -1200,12 +1303,12 @@ class SupplyTransport {
 ;// ./js/oligomerry.js
 function oligomerry_asyncGeneratorStep(n, t, e, r, o, a, c) { try { var i = n[a](c), u = i.value; } catch (n) { return void e(n); } i.done ? t(u) : Promise.resolve(u).then(r, o); }
 function oligomerry_asyncToGenerator(n) { return function () { var t = this, e = arguments; return new Promise(function (r, o) { var a = n.apply(t, e); function _next(n) { oligomerry_asyncGeneratorStep(a, r, o, _next, _throw, "next", n); } function _throw(n) { oligomerry_asyncGeneratorStep(a, r, o, _next, _throw, "throw", n); } _next(void 0); }); }; }
-function _slicedToArray(r, e) { return _arrayWithHoles(r) || _iterableToArrayLimit(r, e) || _unsupportedIterableToArray(r, e) || _nonIterableRest(); }
-function _nonIterableRest() { throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method."); }
-function _unsupportedIterableToArray(r, a) { if (r) { if ("string" == typeof r) return _arrayLikeToArray(r, a); var t = {}.toString.call(r).slice(8, -1); return "Object" === t && r.constructor && (t = r.constructor.name), "Map" === t || "Set" === t ? Array.from(r) : "Arguments" === t || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(t) ? _arrayLikeToArray(r, a) : void 0; } }
-function _arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length); for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e]; return n; }
-function _iterableToArrayLimit(r, l) { var t = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"]; if (null != t) { var e, n, i, u, a = [], f = !0, o = !1; try { if (i = (t = t.call(r)).next, 0 === l) { if (Object(t) !== t) return; f = !1; } else for (; !(f = (e = i.call(t)).done) && (a.push(e.value), a.length !== l); f = !0); } catch (r) { o = !0, n = r; } finally { try { if (!f && null != t.return && (u = t.return(), Object(u) !== u)) return; } finally { if (o) throw n; } } return a; } }
-function _arrayWithHoles(r) { if (Array.isArray(r)) return r; }
+function oligomerry_slicedToArray(r, e) { return oligomerry_arrayWithHoles(r) || oligomerry_iterableToArrayLimit(r, e) || oligomerry_unsupportedIterableToArray(r, e) || oligomerry_nonIterableRest(); }
+function oligomerry_nonIterableRest() { throw new TypeError("Invalid attempt to destructure non-iterable instance.\nIn order to be iterable, non-array objects must have a [Symbol.iterator]() method."); }
+function oligomerry_unsupportedIterableToArray(r, a) { if (r) { if ("string" == typeof r) return oligomerry_arrayLikeToArray(r, a); var t = {}.toString.call(r).slice(8, -1); return "Object" === t && r.constructor && (t = r.constructor.name), "Map" === t || "Set" === t ? Array.from(r) : "Arguments" === t || /^(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array$/.test(t) ? oligomerry_arrayLikeToArray(r, a) : void 0; } }
+function oligomerry_arrayLikeToArray(r, a) { (null == a || a > r.length) && (a = r.length); for (var e = 0, n = Array(a); e < a; e++) n[e] = r[e]; return n; }
+function oligomerry_iterableToArrayLimit(r, l) { var t = null == r ? null : "undefined" != typeof Symbol && r[Symbol.iterator] || r["@@iterator"]; if (null != t) { var e, n, i, u, a = [], f = !0, o = !1; try { if (i = (t = t.call(r)).next, 0 === l) { if (Object(t) !== t) return; f = !1; } else for (; !(f = (e = i.call(t)).done) && (a.push(e.value), a.length !== l); f = !0); } catch (r) { o = !0, n = r; } finally { try { if (!f && null != t.return && (u = t.return(), Object(u) !== u)) return; } finally { if (o) throw n; } } return a; } }
+function oligomerry_arrayWithHoles(r) { if (Array.isArray(r)) return r; }
 ;
 
 
@@ -1361,6 +1464,28 @@ var zoom_at = (clientX, clientY, factor) => {
 };
 clamp_camera();
 apply_camera();
+
+// Button equivalents of wheel/pinch zoom, centred on the viewport
+// rather than any particular pointer position.
+var ZOOM_BUTTON_FACTOR = 1.3;
+document.querySelectorAll('#zoom-controls button').forEach(button => {
+  button.addEventListener('click', () => {
+    var cx = window.innerWidth / 2;
+    var cy = window.innerHeight / 2;
+    if (button.dataset.zoom === 'in') {
+      zoom_at(cx, cy, ZOOM_BUTTON_FACTOR);
+    } else if (button.dataset.zoom === 'out') {
+      zoom_at(cx, cy, 1 / ZOOM_BUTTON_FACTOR);
+    } else {
+      camera = {
+        scale: MIN_SCALE,
+        x: 0,
+        y: 0
+      };
+      apply_camera();
+    }
+  });
+});
 
 // Trackpad pinch is delivered as a wheel event with ctrlKey set (true
 // across Chrome/Firefox/Safari, regardless of whether a physical Ctrl
@@ -1639,21 +1764,24 @@ forest.onTreeCreated = tree => {
   forest.setTreeStage(tree, group_of(stage));
 };
 
-// Swaps two adjacent positions - always valid, nothing chemically
-// requires a particular order, that's the whole point of the mechanic.
-var swap_positions = (posA, posB) => {
-  var _ref = [stageOrder[posB], stageOrder[posA]];
-  stageOrder[posA] = _ref[0];
-  stageOrder[posB] = _ref[1];
+// Moves the factory at `from` to sit at `to`, shifting everything in
+// between - always valid, nothing chemically requires a particular
+// order, that's the whole point of the mechanic. Covers both the
+// reorder buttons (adjacent moves) and card drag-and-drop (any distance).
+var move_position = (from, to) => {
+  if (from === to) {
+    return;
+  }
+  var _stageOrder$splice = stageOrder.splice(from, 1),
+    _stageOrder$splice2 = oligomerry_slicedToArray(_stageOrder$splice, 1),
+    factory = _stageOrder$splice2[0];
+  stageOrder.splice(to, 0, factory);
   rewire();
-  // Trees already sitting in either factory need their on-screen band
-  // updated immediately, not just on their next hand-off - setTreeStage
-  // already glides (rather than snaps) for an already-placed tree, so
-  // this reuses the existing hand-off animation for free.
-  [[stageOrder[posA], posA], [stageOrder[posB], posB]].forEach(_ref2 => {
-    var _ref3 = _slicedToArray(_ref2, 2),
-      factory = _ref3[0],
-      newPos = _ref3[1];
+  // Trees already sitting in any shifted factory need their on-screen
+  // band updated immediately, not just on their next hand-off -
+  // setTreeStage already glides (rather than snaps) for an already-placed
+  // tree, so this reuses the existing hand-off animation for free.
+  stageOrder.forEach((factory, newPos) => {
     [...factory.residents, ...factory.waiting].forEach(tree => forest.setTreeStage(tree, group_of(newPos)));
   });
   set_positions();
@@ -1717,16 +1845,32 @@ var build_hud = () => {
   hud.innerHTML = '';
   stageOrder.forEach((factory, i) => {
     var card = document.createElement('div');
-    card.className = 'factory-card';
-    card.style.borderTopColor = STAGE_COLORS[i];
+    card.className = 'factory-card draggable';
+    card.draggable = true;
     var dots = Array.from({
       length: factory.capacity
     }, () => '<span class="dot"></span>').join('');
     card.innerHTML = "\n      <div class=\"factory-name\"><span class=\"factory-icon\" data-role=\"icon\"></span>".concat(factory.cargoType, "</div>\n      <div class=\"factory-dots\" data-role=\"dots\">").concat(dots, "</div>\n      <div class=\"factory-waiting\" data-role=\"waiting\"></div>\n      <div class=\"bar\"><div class=\"bar-fill\" data-role=\"donor-fill\"></div></div>\n      <div class=\"factory-elves\">\n        <button type=\"button\" data-action=\"dec\">-</button>\n        <span data-role=\"population\"></span>\n        <button type=\"button\" data-action=\"inc\">+</button>\n      </div>\n      <div class=\"factory-elves\" data-role=\"reorder\">\n        <button type=\"button\" data-action=\"move-earlier\">&#9664;</button>\n        <button type=\"button\" data-action=\"move-later\">&#9654;</button>\n      </div>\n    ");
     card.querySelector('[data-action="dec"]').addEventListener('click', () => adjust_population(factory, -1));
     card.querySelector('[data-action="inc"]').addEventListener('click', () => adjust_population(factory, 1));
-    card.querySelector('[data-action="move-earlier"]').addEventListener('click', () => swap_positions(i, i - 1));
-    card.querySelector('[data-action="move-later"]').addEventListener('click', () => swap_positions(i, i + 1));
+    card.querySelector('[data-action="move-earlier"]').addEventListener('click', () => move_position(i, i - 1));
+    card.querySelector('[data-action="move-later"]').addEventListener('click', () => move_position(i, i + 1));
+    card.addEventListener('dragstart', e => {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(i));
+      card.classList.add('dragging');
+    });
+    card.addEventListener('dragend', () => card.classList.remove('dragging'));
+    card.addEventListener('dragover', e => {
+      e.preventDefault();
+      card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', e => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      move_position(parseInt(e.dataTransfer.getData('text/plain'), 10), i);
+    });
     hud.appendChild(card);
     get_cargo_icon(factory.cargoType).then(icon => {
       card.querySelector('[data-role="icon"]').appendChild(icon);
@@ -1776,12 +1920,17 @@ var update_hud = () => {
   score_card.querySelector('[data-role="round-title"]').textContent = "Round ".concat(round);
   set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? onTarget / total : 0);
   score_card.querySelector('[data-role="yield-count"]').textContent = "".concat(onTarget, "/").concat(total, " on target (of ").concat(ROUND_LENGTH, ")");
-  score_card.querySelector('[data-role="yield-targets"]').innerHTML = active_targets(round).map((target, i) => {
+  var yield_targets_el = score_card.querySelector('[data-role="yield-targets"]');
+  yield_targets_el.innerHTML = active_targets(round).map((target, i) => {
     var matched = roundOutcomes.filter(o => o.targetIndex === i).length;
     var threshold = target_threshold(i, round);
     var ok = total > 0 && matched / total >= threshold;
-    return "<div class=\"yield-target ".concat(ok ? 'ok' : 'fail', "\">").concat(target.join('>'), " ").concat(matched, "/").concat(total, " (&ge;").concat(Math.round(threshold * 100), "%)</div>");
+    return "<div class=\"yield-target ".concat(ok ? 'ok' : 'fail', "\"><span class=\"yield-target-icon\" data-role=\"icon\" data-target=\"").concat(target.join('>'), "\"></span>").concat(matched, "/").concat(total, " (&ge;").concat(Math.round(threshold * 100), "%)</div>");
   }).join('');
+  active_targets(round).forEach(target => {
+    var icon_el = yield_targets_el.querySelector("[data-target=\"".concat(target.join('>'), "\"]"));
+    get_epitope_icon(target).then(icon => icon_el && icon_el.appendChild(icon));
+  });
   score_card.querySelector('[data-role="yield-breakdown"]').textContent = "".concat(offTarget, " off \xB7 ").concat(branched, " branched \xB7 ").concat(degenerate, " degenerate");
 };
 
@@ -1802,7 +1951,12 @@ var packs = PIPELINE_DEFS.map((def, i) => {
   return pack;
 });
 build_hud();
-document.getElementById('target-epitope').textContent = "targets: ".concat(TARGET_EPITOPES.map(t => t.join('>')).join(' · '));
+var target_epitope_el = document.getElementById('target-epitope');
+target_epitope_el.innerHTML = '<span class="target-label">targets:</span>' + TARGET_EPITOPES.map(t => "<span class=\"target-icon\" data-target=\"".concat(t.join('>'), "\"></span>")).join('');
+TARGET_EPITOPES.forEach(target => {
+  var icon_el = target_epitope_el.querySelector("[data-target=\"".concat(target.join('>'), "\"]"));
+  get_epitope_icon(target).then(icon => icon_el && icon_el.appendChild(icon));
+});
 
 // Tone.js (~100KB) and tinsel-glycan.js's music module are only ever
 // fetched here, on first play - never from the page's main bundle.
@@ -1832,17 +1986,32 @@ var set_positions = () => {
   factories.forEach(factory => position_pack(factory.pack, position_of(factory), canvas_size));
 };
 set_positions();
+var reset_viewport = () => {
+  camera = {
+    scale: MIN_SCALE,
+    x: 0,
+    y: 0
+  };
+  apply_camera();
+  set_positions();
+};
 window.addEventListener("orientationchange", function () {
-  setTimeout(() => {
-    camera = {
-      scale: MIN_SCALE,
-      x: 0,
-      y: 0
-    };
-    apply_camera();
-    set_positions();
-  }, 100);
+  setTimeout(reset_viewport, 100);
 }, false);
+
+// A desktop window resize (not just mobile rotation) leaves the world
+// canvas and camera sized for the old window otherwise - #forest's own
+// vw/vh-based CSS size already tracks the new window live, but nothing
+// re-reads that into the canvas pixel buffers or the camera's clamped
+// scale/position without this. Debounced - resize fires continuously
+// while a window edge is being dragged, and each reset reallocates the
+// canvas backing stores, which isn't free.
+var RESIZE_DEBOUNCE_MS = 200;
+var resize_timer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resize_timer);
+  resize_timer = setTimeout(reset_viewport, RESIZE_DEBOUNCE_MS);
+});
 setInterval(() => {
   requestAnimationFrame(() => {
     var canvas = document.querySelector('#elf_canvas');
