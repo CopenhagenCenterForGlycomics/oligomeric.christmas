@@ -1,7 +1,7 @@
 import DeliveryElf from './deliveryelf';
 import GlycanForest, { MAX_GROWING_PER_STAGE, WORLD_ZOOM } from './glycanforest';
 import ElfPack from './elfpack';
-import { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon } from './elfpack';
+import { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon, get_epitope_icon } from './elfpack';
 import Factory, { accepts, HARD_RESIDUE_CAP } from './factory';
 import DonorPool from './donorpool';
 import CostLedger from './costledger';
@@ -576,12 +576,17 @@ const update_hud = () => {
   set_bar(score_card.querySelector('[data-role="yield-fill"]'), total ? onTarget / total : 0);
   score_card.querySelector('[data-role="yield-count"]').textContent =
     `${onTarget}/${total} on target (of ${ROUND_LENGTH})`;
-  score_card.querySelector('[data-role="yield-targets"]').innerHTML = active_targets(round).map( (target,i) => {
+  let yield_targets_el = score_card.querySelector('[data-role="yield-targets"]');
+  yield_targets_el.innerHTML = active_targets(round).map( (target,i) => {
     let matched = roundOutcomes.filter( o => o.targetIndex === i ).length;
     let threshold = target_threshold(i,round);
     let ok = total > 0 && (matched/total) >= threshold;
-    return `<div class="yield-target ${ok ? 'ok' : 'fail'}">${target.join('>')} ${matched}/${total} (&ge;${Math.round(threshold*100)}%)</div>`;
+    return `<div class="yield-target ${ok ? 'ok' : 'fail'}"><span class="yield-target-icon" data-role="icon" data-target="${target.join('>')}"></span>${matched}/${total} (&ge;${Math.round(threshold*100)}%)</div>`;
   }).join('');
+  active_targets(round).forEach( (target) => {
+    let icon_el = yield_targets_el.querySelector(`[data-target="${target.join('>')}"]`);
+    get_epitope_icon(target).then( icon => icon_el && icon_el.appendChild(icon) );
+  });
   score_card.querySelector('[data-role="yield-breakdown"]').textContent =
     `${offTarget} off · ${branched} branched · ${degenerate} degenerate`;
 };
@@ -606,8 +611,13 @@ const packs = PIPELINE_DEFS.map( (def,i) => {
 
 build_hud();
 
-document.getElementById('target-epitope').textContent =
-  `targets: ${TARGET_EPITOPES.map( t => t.join('>') ).join(' · ')}`;
+const target_epitope_el = document.getElementById('target-epitope');
+target_epitope_el.innerHTML = '<span class="target-label">targets:</span>' +
+  TARGET_EPITOPES.map( t => `<span class="target-icon" data-target="${t.join('>')}"></span>` ).join('');
+TARGET_EPITOPES.forEach( (target) => {
+  let icon_el = target_epitope_el.querySelector(`[data-target="${target.join('>')}"]`);
+  get_epitope_icon(target).then( icon => icon_el && icon_el.appendChild(icon) );
+});
 
 // Tone.js (~100KB) and tinsel-glycan.js's music module are only ever
 // fetched here, on first play - never from the page's main bundle.

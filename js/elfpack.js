@@ -1,7 +1,7 @@
 import DeliveryElf from './deliveryelf';
 import { ELF_SIZE } from './elf';
 
-import { renderSugar } from './glycantree';
+import { renderSugar, renderEpitope } from './glycantree';
 
 const ELF_PACK_HEIGHT = ELF_SIZE;
 const ELF_PACK_WIDTH = ELF_SIZE;
@@ -29,6 +29,27 @@ get_cargo_icon('GalNAc');
 get_cargo_icon('Fuc');
 get_cargo_icon('GlcNAc');
 get_cargo_icon('NeuAc');
+
+const epitope_map = new Map();
+
+// Epitope icons, unlike a single cargo icon, can be on screen in more
+// than one HUD slot at once (the header's full target list, plus each
+// active round's own progress row) - a DOM canvas can only live in one
+// place, so this hands back a fresh blit of the one rendered drawing
+// rather than the cached canvas itself, keeping the (relatively
+// expensive) layout/paint work a one-off per distinct epitope.
+const get_epitope_icon = async (residues) => {
+  let key = residues.join('>');
+  if ( ! epitope_map.has(key)) {
+    epitope_map.set(key,renderEpitope(residues));
+  }
+  let source = await epitope_map.get(key);
+  let copy = document.createElement('canvas');
+  copy.width = source.width;
+  copy.height = source.height;
+  copy.getContext('2d').drawImage(source,0,0);
+  return copy;
+};
 
 
 // Workers idle at the two ends of their cisterna, not clustered in the
@@ -169,4 +190,4 @@ class ElfPack {
 }
 
 export default ElfPack;
-export { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon };
+export { ELF_PACK_WIDTH, ELF_PACK_HEIGHT, get_cargo_icon, get_epitope_icon };
