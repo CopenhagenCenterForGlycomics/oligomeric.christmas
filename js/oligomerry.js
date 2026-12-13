@@ -136,6 +136,24 @@ const zoom_at = (clientX,clientY,factor) => {
 clamp_camera();
 apply_camera();
 
+// Button equivalents of wheel/pinch zoom, centred on the viewport
+// rather than any particular pointer position.
+const ZOOM_BUTTON_FACTOR = 1.3;
+document.querySelectorAll('#zoom-controls button').forEach( (button) => {
+  button.addEventListener('click', () => {
+    let cx = window.innerWidth / 2;
+    let cy = window.innerHeight / 2;
+    if (button.dataset.zoom === 'in') {
+      zoom_at(cx,cy,ZOOM_BUTTON_FACTOR);
+    } else if (button.dataset.zoom === 'out') {
+      zoom_at(cx,cy,1/ZOOM_BUTTON_FACTOR);
+    } else {
+      camera = { scale: MIN_SCALE, x: 0, y: 0 };
+      apply_camera();
+    }
+  });
+});
+
 // Trackpad pinch is delivered as a wheel event with ctrlKey set (true
 // across Chrome/Firefox/Safari, regardless of whether a physical Ctrl
 // key is actually held) - alt/option+scroll is the explicit desktop
@@ -369,16 +387,22 @@ forest.onTreeCreated = (tree) => {
   forest.setTreeStage(tree,group_of(stage));
 };
 
-// Swaps two adjacent positions - always valid, nothing chemically
-// requires a particular order, that's the whole point of the mechanic.
-const swap_positions = (posA,posB) => {
-  [stageOrder[posA], stageOrder[posB]] = [stageOrder[posB], stageOrder[posA]];
+// Moves the factory at `from` to sit at `to`, shifting everything in
+// between - always valid, nothing chemically requires a particular
+// order, that's the whole point of the mechanic. Covers both the
+// reorder buttons (adjacent moves) and card drag-and-drop (any distance).
+const move_position = (from,to) => {
+  if (from === to) {
+    return;
+  }
+  let [factory] = stageOrder.splice(from,1);
+  stageOrder.splice(to,0,factory);
   rewire();
-  // Trees already sitting in either factory need their on-screen band
-  // updated immediately, not just on their next hand-off - setTreeStage
-  // already glides (rather than snaps) for an already-placed tree, so
-  // this reuses the existing hand-off animation for free.
-  [[stageOrder[posA],posA],[stageOrder[posB],posB]].forEach( ([factory,newPos]) => {
+  // Trees already sitting in any shifted factory need their on-screen
+  // band updated immediately, not just on their next hand-off -
+  // setTreeStage already glides (rather than snaps) for an already-placed
+  // tree, so this reuses the existing hand-off animation for free.
+  stageOrder.forEach( (factory,newPos) => {
     [...factory.residents, ...factory.waiting].forEach( tree => forest.setTreeStage(tree,group_of(newPos)) );
   });
   set_positions();
@@ -452,8 +476,8 @@ const build_hud = () => {
   hud.innerHTML = '';
   stageOrder.forEach( (factory,i) => {
     let card = document.createElement('div');
-    card.className = 'factory-card';
-    card.style.borderTopColor = STAGE_COLORS[i];
+    card.className = 'factory-card draggable';
+    card.draggable = true;
     let dots = Array.from({length: factory.capacity}, () => '<span class="dot"></span>').join('');
     card.innerHTML = `
       <div class="factory-name"><span class="factory-icon" data-role="icon"></span>${factory.cargoType}</div>
@@ -472,8 +496,24 @@ const build_hud = () => {
     `;
     card.querySelector('[data-action="dec"]').addEventListener('click', () => adjust_population(factory,-1));
     card.querySelector('[data-action="inc"]').addEventListener('click', () => adjust_population(factory,1));
-    card.querySelector('[data-action="move-earlier"]').addEventListener('click', () => swap_positions(i,i-1));
-    card.querySelector('[data-action="move-later"]').addEventListener('click', () => swap_positions(i,i+1));
+    card.querySelector('[data-action="move-earlier"]').addEventListener('click', () => move_position(i,i-1));
+    card.querySelector('[data-action="move-later"]').addEventListener('click', () => move_position(i,i+1));
+    card.addEventListener('dragstart', (e) => {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(i));
+      card.classList.add('dragging');
+    });
+    card.addEventListener('dragend', () => card.classList.remove('dragging'));
+    card.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', (e) => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      move_position(parseInt(e.dataTransfer.getData('text/plain'),10), i);
+    });
     hud.appendChild(card);
     get_cargo_icon(factory.cargoType).then( icon => {
       card.querySelector('[data-role="icon"]').appendChild(icon);

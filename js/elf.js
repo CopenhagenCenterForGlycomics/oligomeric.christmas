@@ -4,7 +4,7 @@ const MAP_URL = 'images/tilemap_elf.png';
 const dpr = window.devicePixelRatio || 1;
 
 
-const OUTPUT_SIZE = dpr > 1 ? 48 * dpr : 64*dpr;
+const OUTPUT_SIZE = dpr > 1 ? 72 * dpr : 96*dpr;
 const INPUT_SIZE = 128;
 const ROTATE_DELTA = 30;
 
