@@ -649,13 +649,29 @@ const set_positions = () => {
 }
 set_positions();
 
+const reset_viewport = () => {
+  camera = { scale: MIN_SCALE, x: 0, y: 0 };
+  apply_camera();
+  set_positions();
+};
+
 window.addEventListener("orientationchange", function() {
-  setTimeout( () => {
-    camera = { scale: MIN_SCALE, x: 0, y: 0 };
-    apply_camera();
-    set_positions();
-  },100);
+  setTimeout(reset_viewport,100);
 }, false);
+
+// A desktop window resize (not just mobile rotation) leaves the world
+// canvas and camera sized for the old window otherwise - #forest's own
+// vw/vh-based CSS size already tracks the new window live, but nothing
+// re-reads that into the canvas pixel buffers or the camera's clamped
+// scale/position without this. Debounced - resize fires continuously
+// while a window edge is being dragged, and each reset reallocates the
+// canvas backing stores, which isn't free.
+const RESIZE_DEBOUNCE_MS = 200;
+let resize_timer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resize_timer);
+  resize_timer = setTimeout(reset_viewport,RESIZE_DEBOUNCE_MS);
+});
 
 setInterval( () => {
 

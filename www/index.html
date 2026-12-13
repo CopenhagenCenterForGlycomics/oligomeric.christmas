@@ -115,7 +115,7 @@
 			top: 170px;
 			left: 0;
 			width: 100%;
-			height: 130px;
+			min-height: 130px;
 			display: flex;
 			align-items: center;
 			z-index: 4;
@@ -126,8 +126,10 @@
 		#hud-cards {
 			flex: 1;
 			display: flex;
+			flex-wrap: wrap;
 			justify-content: space-around;
 			align-items: center;
+			row-gap: 6px;
 		}
 		#golgi-badge {
 			pointer-events: none;
@@ -136,10 +138,6 @@
 			align-items: center;
 			flex-shrink: 0;
 			margin-left: 12px;
-		}
-		#golgi-badge svg {
-			width: 90px;
-			height: 76px;
 		}
 		#golgi-badge .golgi-caption {
 			font-size: 9px;
@@ -345,15 +343,35 @@
 		  z-index: 1;
 		  filter: sepia(100%) invert(1) saturate(2000%) grayscale(100%);
 		}
-	@media only screen
-	    and (min-device-width: 320px)
-	    and (max-device-width: 480px)
-	    and (-webkit-min-device-pixel-ratio: 2) {
-	    	h1 {
-	    		font-size: 50px;
-	    		line-height: 1em;
-	    	}
-	    }
+	@media (max-width: 900px) {
+		.factory-card {
+			min-width: 58px;
+			padding: 3px 5px;
+		}
+		#hud {
+			font-size: 10px;
+		}
+	}
+	@media (max-width: 560px) {
+		h1 {
+			font-size: 28px;
+			line-height: 1em;
+			/* The play button sits right before the title in flow - at the
+			   full 50px size its circle reads as a bullet beside the "O",
+			   but shrunk this far it swallows the letter outright without
+			   this clearance. */
+			margin-left: 40px;
+		}
+		#hud {
+			top: 110px;
+		}
+		.factory-card {
+			min-width: 48px;
+		}
+		#golgi-badge {
+			margin-left: 6px;
+		}
+	}
 	</style>
 </head>
 <body>
@@ -369,14 +387,6 @@
 </div>
 <div id="hud">
 <div id="golgi-badge">
-	<svg viewBox="0 0 170 140" xmlns="http://www.w3.org/2000/svg">
-		<path d="M100,56 A14,14 0 0 1 100,84" stroke="#3fa9c9" stroke-width="9" stroke-linecap="round" fill="none"/>
-		<path d="M100,44 A26,26 0 0 1 100,96" stroke="#5ab293" stroke-width="9" stroke-linecap="round" fill="none"/>
-		<path d="M100,32 A38,38 0 0 1 100,108" stroke="#7cb86a" stroke-width="9" stroke-linecap="round" fill="none"/>
-		<path d="M100,20 A50,50 0 0 1 100,120" stroke="#b8b24a" stroke-width="9" stroke-linecap="round" fill="none"/>
-		<path d="M100,8  A62,62 0 0 1 100,132" stroke="#e3a33c" stroke-width="9" stroke-linecap="round" fill="none"/>
-	</svg>
-	<div class="golgi-caption">cis &rarr; trans</div>
 	<div class="golgi-caption" id="target-epitope"></div>
 </div>
 <div id="hud-cards"></div>
